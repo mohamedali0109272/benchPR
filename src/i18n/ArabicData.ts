@@ -439,4 +439,28 @@ export const uiStrings: Record<string, string> = {
   'Preferences & Settings': 'التفضيلات والإعدادات',
   'Target 1RM Goals': 'أهداف 1RM المستهدفة',
   'Peak Est. 1RM': 'أعلى 1RM تقديري',
+  'RECOVERY & TRAINING ADVICE': 'نصائح الاستشفاء والأداء',
+  'Overall readiness': 'الجاهزية العامة',
+  'Personalized guidance from muscle recovery, recent RPE, and 1RM progression':
+    'توجيه مخصص بناءً على استشفاء العضلات ومعدل الجهد وتطور أوزانك',
+  'Filter advice': 'تصفية النصائح',
+  Recovery: 'الاستشفاء',
+  Performance: 'الأداء',
+  'Log your first session to unlock recovery insights':
+    'سجّل أول جلسة تمرين لفتح تحليلات الاستشفاء والأداء',
+  'Once you record completed sets, each muscle group recovery status, plateau alerts, and recommended next lifts will appear here.':
+    'بمجرد تسجيل المجموعات المكتملة، ستظهر هنا حالة استشفاء كل عضلة وتنبيهات الثبات والتمارين المقترحة التالية.',
+  'Start Session': 'ابدأ جلسة',
+  'Browse Splits': 'تصفّح التقسيمات',
+  'Muscle Recovery Status': 'حالة استشفاء العضلات',
+  'Show less': 'عرض أقل',
+  Ready: 'جاهزة',
+  Recovering: 'في الاستشفاء',
+  Fatigued: 'مجهدة',
+  'sets/7d': 'مجم/7أ',
+  Optimal: 'ممتاز',
+  Caution: 'تنبيه',
+  Focus: 'تركيز',
+  'No specific alerts in this category right now. Keep logging sessions consistently.':
+    'لا توجد تنبيهات محددة في هذه الفئة حالياً. استمر في تسجيل جلساتك بانتظام.',
 };

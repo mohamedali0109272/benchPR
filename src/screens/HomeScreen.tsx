@@ -3,6 +3,7 @@ import { Clock, Columns3, Dumbbell, Edit3, Flame, Play, Plus, TrendingUp } from 
 import { Edit1RMModal, TargetLiftKind } from '../components/Edit1RMModal';
 import { ExercisePickerModal } from '../components/ExercisePickerModal';
 import { OneRMTrendCard } from '../components/OneRMTrendCard';
+import { RecoveryAdviceCard } from '../components/RecoveryAdviceCard';
 import { useWorkout } from '../context/WorkoutContext';
 import { formatPlainWeight } from '../data/RankingEngine';
 import { estimateTimeToTarget1RM, formatEtaParts } from '../data/storage';
@@ -320,6 +321,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* 30-Day Estimated 1RM Trend */}
       <OneRMTrendCard />
+
+      {/* Recovery & Performance Advice */}
+      <RecoveryAdviceCard
+        onQuickStart={onQuickStart}
+        onStartLiftGoal={onStartLiftGoal}
+        onOpenSplits={onOpenSplits}
+      />
 
       {editModalLift !== null && (
         <Edit1RMModal

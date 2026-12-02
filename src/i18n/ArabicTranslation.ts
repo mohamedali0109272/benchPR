@@ -109,6 +109,7 @@ const rules: Rule[] = [
       `${countArabic(parseInt(g[0], 10) || 0, 'مجموعة واحدة', 'مجموعتان', 'مجموعات', 'مجموعة')} - ${tr(g[1])} إجمالي الحجم`,
   },
   { regex: /^Also works: (.+)$/i, build: (g, tr) => `يعمل أيضًا على: ${commaList(g[0], tr)}` },
+  { regex: /^Show all (\d+)$/i, build: (g) => `عرض الكل (${g[0]})` },
 ];
 
 const inlineRules: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
