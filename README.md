@@ -27,7 +27,9 @@ Per-muscle strength scores, progress toward the next tier, and the best lift beh
 ## Key Features
 
 - **Google Authentication & Cloud Persistence**: Sign in securely with your Google account to automatically record and sync all your workouts, preferences, and target PRs across sessions and devices via Firebase Firestore.
-- **Target PRs (1RM)**: Manage your 1RM goals for **Bench Press**, **Squat**, and **Deadlift** with combined Target Total calculation, circular progress rings, and quick PR editor modals.
+- **Target PRs (1RM) & Unit Conversion**: Manage your 1RM goals for **Bench Press**, **Squat**, and **Deadlift** with combined Target Total calculation, circular progress rings, quick PR editor modals, and seamless `kg` / `lbs` unit conversion.
+- **Plate Calculator**: Interactive barbell plate breakdown modal supporting both `kg` and `lbs`, selectable barbell weights (`20/15/10 kg` or `45/35/15 lbs`), and customizable available plate inventories.
+- **Community Leaderboard & Social Activity Feed**: Compete on global leaderboards across Bench Press, Squat, Deadlift, and Combined Total, follow other athletes, and browse activity feeds filtered by All or Following.
 - **Lifting Accessories & Gear Support**: Attach any combination of lifting gear (*Belt*, *Wrist Wraps*, *Elbow Wraps*, *Knee Wraps*, *Knee Sleeves*, *Lifting Straps*, and *Chalk*) to each individual set.
 - **30-Day Estimated 1RM Trend Charts**: Powered by Recharts with lift toggles, interactive tooltips, and time-to-target 1RM ETAs.
 - **Workout Calendar & Training Streaks**: Interactive monthly calendar view highlighting training days, monthly active frequency, and workout streak tracking.
@@ -35,7 +37,7 @@ Per-muscle strength scores, progress toward the next tier, and the best lift beh
 - **Interactive Muscle Ranks & Body Model**: Strength ranking engine comparing completed lifts against bodyweight across 13 muscle groups and 9 rank tiers (Unranked through Legend).
 - **Exercise Library with Search**: Searchable, muscle-filterable exercise library with custom exercise creation.
 - **Bilingual Support (English & Arabic RTL)**: Full English and Arabic translation engine with automatic RTL layout switching.
-- **Automated GitHub Actions Releases**: CI/CD workflow that automatically builds web assets, compiles Android debug APKs, and publishes GitHub releases on pushes to `main`.
+- **In-App Android Updates & Automated CI/CD Releases**: GitHub Actions workflow that builds web assets, compiles Android APKs, and publishes GitHub releases on pushes to `main`, paired with an in-app update notifier and APK signature verification.
 
 ## Tech Stack
 
