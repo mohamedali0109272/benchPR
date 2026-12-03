@@ -39,6 +39,9 @@ service cloud.firestore {
           'targetDeadlift',
           'weightUnit',
           'bodyweightKg',
+          'bodyweightUpdatedAt',
+          'lastMiFitnessSyncAt',
+          'lastMiFitnessSyncSource',
           'languageCode',
           'createdAt',
           'updatedAt'
@@ -53,8 +56,30 @@ service cloud.firestore {
         (!data.keys().hasAny(['targetDeadlift']) || (data.targetDeadlift is number && data.targetDeadlift > 0)) &&
         (!data.keys().hasAny(['weightUnit']) || data.weightUnit in ['kg', 'lbs']) &&
         (!data.keys().hasAny(['bodyweightKg']) || (data.bodyweightKg is number && data.bodyweightKg >= 20 && data.bodyweightKg <= 400)) &&
+        (!data.keys().hasAny(['bodyweightUpdatedAt']) || (data.bodyweightUpdatedAt is number && data.bodyweightUpdatedAt >= 0)) &&
+        (!data.keys().hasAny(['lastMiFitnessSyncAt']) || (data.lastMiFitnessSyncAt is number && data.lastMiFitnessSyncAt >= 0)) &&
+        (!data.keys().hasAny(['lastMiFitnessSyncSource']) || (data.lastMiFitnessSyncSource is string && data.lastMiFitnessSyncSource.size() <= 32)) &&
         (!data.keys().hasAny(['languageCode']) || (data.languageCode is string && data.languageCode.size() <= 16)) &&
         (!data.keys().hasAny(['updatedAt']) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidCardioMetrics(metrics) {
+      return metrics is map &&
+        metrics.keys().hasAll(['sportType']) &&
+        metrics.keys().hasOnly([
+          'sportType',
+          'distanceMeters',
+          'caloriesBurned',
+          'avgHeartRate',
+          'maxHeartRate',
+          'steps'
+        ]) &&
+        metrics.sportType is string && metrics.sportType.size() > 0 && metrics.sportType.size() <= 64 &&
+        (!metrics.keys().hasAny(['distanceMeters']) || (metrics.distanceMeters is number && metrics.distanceMeters >= 0)) &&
+        (!metrics.keys().hasAny(['caloriesBurned']) || (metrics.caloriesBurned is number && metrics.caloriesBurned >= 0)) &&
+        (!metrics.keys().hasAny(['avgHeartRate']) || (metrics.avgHeartRate is number && metrics.avgHeartRate >= 20 && metrics.avgHeartRate <= 250)) &&
+        (!metrics.keys().hasAny(['maxHeartRate']) || (metrics.maxHeartRate is number && metrics.maxHeartRate >= 20 && metrics.maxHeartRate <= 260)) &&
+        (!metrics.keys().hasAny(['steps']) || (metrics.steps is number && metrics.steps >= 0));
     }
 
     function isValidWorkoutLog(log) {
@@ -77,7 +102,10 @@ service cloud.firestore {
           'unit',
           'timestamp',
           'totalDurationSeconds',
-          'isCompleted'
+          'isCompleted',
+          'source',
+          'externalId',
+          'cardioMetrics'
         ]) &&
         log.id is number &&
         log.sessionId is number &&
@@ -86,7 +114,10 @@ service cloud.firestore {
         log.unit in ['kg', 'lbs'] &&
         log.timestamp is number &&
         log.totalDurationSeconds is number &&
-        log.isCompleted is bool;
+        log.isCompleted is bool &&
+        (!log.keys().hasAny(['source']) || log.source in ['manual', 'mi_fitness', 'health_connect']) &&
+        (!log.keys().hasAny(['externalId']) || (log.externalId is string && log.externalId.size() <= 128)) &&
+        (!log.keys().hasAny(['cardioMetrics']) || isValidCardioMetrics(log.cardioMetrics));
     }
 
     function isValidWorkout(data) {
@@ -96,6 +127,44 @@ service cloud.firestore {
         isValidWorkoutLog(data.workoutLog) &&
         data.sets is list && data.sets.size() <= 200 &&
         (data.sets.size() == 0 || data.sets[0] is map);
+    }
+
+    function isValidDailyHealthMetric(data) {
+      return data.keys().hasAll(['id', 'userId', 'date', 'source', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id',
+          'userId',
+          'date',
+          'sleepMinutes',
+          'deepSleepMinutes',
+          'remSleepMinutes',
+          'lightSleepMinutes',
+          'sleepScore',
+          'restingHeartRate',
+          'avgHeartRate',
+          'steps',
+          'activeCalories',
+          'weightKg',
+          'weightTimestamp',
+          'source',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.source in ['health_connect', 'mi_fitness_csv'] &&
+        data.updatedAt is number && data.updatedAt > 0 &&
+        (!data.keys().hasAny(['sleepMinutes']) || (data.sleepMinutes is number && data.sleepMinutes >= 0 && data.sleepMinutes <= 1440)) &&
+        (!data.keys().hasAny(['deepSleepMinutes']) || (data.deepSleepMinutes is number && data.deepSleepMinutes >= 0 && data.deepSleepMinutes <= 1440)) &&
+        (!data.keys().hasAny(['remSleepMinutes']) || (data.remSleepMinutes is number && data.remSleepMinutes >= 0 && data.remSleepMinutes <= 1440)) &&
+        (!data.keys().hasAny(['lightSleepMinutes']) || (data.lightSleepMinutes is number && data.lightSleepMinutes >= 0 && data.lightSleepMinutes <= 1440)) &&
+        (!data.keys().hasAny(['sleepScore']) || (data.sleepScore is number && data.sleepScore >= 0 && data.sleepScore <= 100)) &&
+        (!data.keys().hasAny(['restingHeartRate']) || (data.restingHeartRate is number && data.restingHeartRate >= 20 && data.restingHeartRate <= 220)) &&
+        (!data.keys().hasAny(['avgHeartRate']) || (data.avgHeartRate is number && data.avgHeartRate >= 20 && data.avgHeartRate <= 240)) &&
+        (!data.keys().hasAny(['steps']) || (data.steps is number && data.steps >= 0 && data.steps <= 300000)) &&
+        (!data.keys().hasAny(['activeCalories']) || (data.activeCalories is number && data.activeCalories >= 0 && data.activeCalories <= 30000)) &&
+        (!data.keys().hasAny(['weightKg']) || (data.weightKg is number && data.weightKg >= 20 && data.weightKg <= 400)) &&
+        (!data.keys().hasAny(['weightTimestamp']) || (data.weightTimestamp is number && data.weightTimestamp > 0));
     }
 
     function isValidCustomExercise(data) {
@@ -170,6 +239,9 @@ service cloud.firestore {
           'targetDeadlift',
           'weightUnit',
           'bodyweightKg',
+          'bodyweightUpdatedAt',
+          'lastMiFitnessSyncAt',
+          'lastMiFitnessSyncSource',
           'languageCode',
           'updatedAt'
         ]);
@@ -190,6 +262,39 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().diff(existing()).affectedKeys().hasOnly(['workoutLog', 'sets']);
       allow delete: if isValidId(workoutId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    match /healthMetrics/{metricId} {
+      allow get: if isValidId(metricId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(metricId) &&
+        isSignedIn() &&
+        isValidDailyHealthMetric(incoming()) &&
+        incoming().id == metricId &&
+        incoming().userId == request.auth.uid;
+      allow update: if isValidId(metricId) &&
+        isSignedIn() &&
+        existing().userId == request.auth.uid &&
+        isValidDailyHealthMetric(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().date == existing().date &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sleepMinutes',
+          'deepSleepMinutes',
+          'remSleepMinutes',
+          'lightSleepMinutes',
+          'sleepScore',
+          'restingHeartRate',
+          'avgHeartRate',
+          'steps',
+          'activeCalories',
+          'weightKg',
+          'weightTimestamp',
+          'source',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(metricId) && isSignedIn() && existing().userId == request.auth.uid;
     }
 
     match /customExercises/{exerciseId} {

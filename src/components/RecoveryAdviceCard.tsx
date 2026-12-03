@@ -54,7 +54,7 @@ export const RecoveryAdviceCard: React.FC<RecoveryAdviceCardProps> = ({
   onStartLiftGoal,
   onOpenSplits,
 }) => {
-  const { historyWorkouts, muscleRanks, weightUnit, language } = useWorkout();
+  const { historyWorkouts, muscleRanks, weightUnit, language, healthMetrics } = useWorkout();
   const { t, isRtl } = useI18n();
   const isArabic = language.code === 'ar';
 
@@ -63,8 +63,8 @@ export const RecoveryAdviceCard: React.FC<RecoveryAdviceCardProps> = ({
   const [showAllMuscles, setShowAllMuscles] = useState(false);
 
   const report = useMemo(
-    () => buildTrainingAdviceReport(historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs),
-    [historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs],
+    () => buildTrainingAdviceReport(historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs, healthMetrics),
+    [historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs, healthMetrics],
   );
 
   const orderedMuscles = useMemo(() => {

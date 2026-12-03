@@ -171,6 +171,24 @@ export interface ActiveWorkoutState {
 
 export type WeightUnit = 'kg' | 'lbs';
 
+export type HealthDataSource = 'health_connect' | 'mi_fitness_csv';
+export type WorkoutSource = 'manual' | 'mi_fitness' | 'health_connect';
+export type HealthConnectAvailability =
+  | 'available'
+  | 'needs_install'
+  | 'needs_update'
+  | 'unsupported'
+  | 'web_only';
+
+export interface CardioMetrics {
+  sportType: string;
+  distanceMeters?: number;
+  caloriesBurned?: number;
+  avgHeartRate?: number;
+  maxHeartRate?: number;
+  steps?: number;
+}
+
 export interface WorkoutLogEntity {
   id: number;
   sessionId: number;
@@ -180,6 +198,58 @@ export interface WorkoutLogEntity {
   timestamp: number;
   totalDurationSeconds: number;
   isCompleted: boolean;
+  source?: WorkoutSource;
+  externalId?: string;
+  cardioMetrics?: CardioMetrics;
+}
+
+export interface DailyHealthMetric {
+  date: string; // YYYY-MM-DD
+  sleepMinutes?: number;
+  deepSleepMinutes?: number;
+  remSleepMinutes?: number;
+  lightSleepMinutes?: number;
+  sleepScore?: number;
+  restingHeartRate?: number;
+  avgHeartRate?: number;
+  steps?: number;
+  activeCalories?: number;
+  weightKg?: number;
+  weightTimestamp?: number;
+  source: HealthDataSource;
+  updatedAt: number;
+}
+
+export interface ImportedCardioWorkout {
+  externalId: string;
+  title: string;
+  sportType: string;
+  timestamp: number;
+  durationSeconds: number;
+  distanceMeters?: number;
+  caloriesBurned?: number;
+  avgHeartRate?: number;
+  maxHeartRate?: number;
+  steps?: number;
+  source: 'mi_fitness' | 'health_connect';
+}
+
+export interface MiFitnessSyncPayload {
+  dailyMetrics: DailyHealthMetric[];
+  cardioWorkouts: ImportedCardioWorkout[];
+  latestWeightKg?: number;
+  latestWeightTimestamp?: number;
+  source: HealthDataSource;
+  syncedAt: number;
+}
+
+export interface MiFitnessImportSummary {
+  source: HealthDataSource;
+  daysImported: number;
+  cardioAdded: number;
+  cardioUpdated: number;
+  syncedBodyweightKg: number | null;
+  syncedAt: number;
 }
 
 export interface ExerciseSetLogEntity {

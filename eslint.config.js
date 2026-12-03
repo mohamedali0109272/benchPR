@@ -2,11 +2,13 @@ import js from '@eslint/js';
 import globals from 'globals';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
+import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 import tseslint from 'typescript-eslint';
 
-export default tseslint.config(
-  { ignores: ['dist', 'app', 'gradle', 'build'] },
-  {
+export default [
+  { ignores: ['dist/**', 'app/**', 'gradle/**', 'build/**'] },
+  firebaseRulesPlugin.configs['flat/recommended'],
+  ...tseslint.config({
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: {
@@ -24,5 +26,5 @@ export default tseslint.config(
         { allowConstantExport: true },
       ],
     },
-  },
-);
+  }),
+];

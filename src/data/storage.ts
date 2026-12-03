@@ -2,7 +2,10 @@ import { DEFAULT_BODYWEIGHT_KG, RankingEngine } from '../data/RankingEngine';
 import { forBrowserLanguage, languageFromCode } from '../i18n/AppLanguage';
 import {
   AppLanguage,
+  DailyHealthMetric,
   ExerciseSetLogEntity,
+  HealthDataSource,
+  ImportedCardioWorkout,
   LastLift,
   WeightUnit,
   WorkoutLogEntity,
@@ -12,6 +15,7 @@ import {
 const PREFS_KEY = 'benchpr_prefs_v1';
 const WORKOUTS_KEY = 'benchpr_workouts_v1';
 const CUSTOM_ACCESSORIES_KEY = 'benchpr_custom_accessories_v1';
+const HEALTH_METRICS_KEY = 'benchpr_health_metrics_v1';
 
 export interface StoredPreferences {
   target1RM: number;
@@ -19,6 +23,9 @@ export interface StoredPreferences {
   targetDeadlift1RM: number;
   weightUnit: WeightUnit;
   bodyweightKg: number;
+  bodyweightUpdatedAt: number | null;
+  lastMiFitnessSyncAt: number | null;
+  lastMiFitnessSyncSource: HealthDataSource | null;
   languageCode: string | null;
 }
 
@@ -28,6 +35,9 @@ const DEFAULT_PREFS: StoredPreferences = {
   targetDeadlift1RM: 180.0,
   weightUnit: 'kg',
   bodyweightKg: DEFAULT_BODYWEIGHT_KG,
+  bodyweightUpdatedAt: null,
+  lastMiFitnessSyncAt: null,
+  lastMiFitnessSyncSource: null,
   languageCode: null,
 };
 
@@ -49,6 +59,18 @@ export function loadPreferences(): StoredPreferences {
         typeof parsed.bodyweightKg === 'number' && parsed.bodyweightKg >= 20 && parsed.bodyweightKg <= 400
           ? parsed.bodyweightKg
           : DEFAULT_BODYWEIGHT_KG,
+      bodyweightUpdatedAt:
+        typeof parsed.bodyweightUpdatedAt === 'number' && parsed.bodyweightUpdatedAt >= 0
+          ? parsed.bodyweightUpdatedAt
+          : null,
+      lastMiFitnessSyncAt:
+        typeof parsed.lastMiFitnessSyncAt === 'number' && parsed.lastMiFitnessSyncAt >= 0
+          ? parsed.lastMiFitnessSyncAt
+          : null,
+      lastMiFitnessSyncSource:
+        parsed.lastMiFitnessSyncSource === 'health_connect' || parsed.lastMiFitnessSyncSource === 'mi_fitness_csv'
+          ? parsed.lastMiFitnessSyncSource
+          : null,
       languageCode: typeof parsed.languageCode === 'string' ? parsed.languageCode : null,
     };
   } catch {
@@ -66,6 +88,92 @@ export function savePreferences(prefs: StoredPreferences): void {
 
 export function resolveLanguage(languageCode: string | null): AppLanguage {
   return languageCode ? languageFromCode(languageCode) : forBrowserLanguage();
+}
+
+export function loadHealthMetrics(): DailyHealthMetric[] {
+  try {
+    const raw = localStorage.getItem(HEALTH_METRICS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as DailyHealthMetric[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((m) => m && typeof m.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.date))
+      .sort((a, b) => b.date.localeCompare(a.date));
+  } catch {
+    return [];
+  }
+}
+
+export function saveHealthMetrics(metrics: DailyHealthMetric[]): void {
+  try {
+    const trimmed = [...metrics]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 365);
+    localStorage.setItem(HEALTH_METRICS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function mergeHealthMetrics(
+  existing: DailyHealthMetric[],
+  incoming: DailyHealthMetric[],
+): { merged: DailyHealthMetric[]; changed: DailyHealthMetric[] } {
+  const byDate = new Map<string, DailyHealthMetric>();
+  for (const item of existing) {
+    byDate.set(item.date, { ...item });
+  }
+
+  const changedDates = new Set<string>();
+
+  for (const inc of incoming) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inc.date)) continue;
+    const prev = byDate.get(inc.date);
+    if (!prev) {
+      byDate.set(inc.date, { ...inc });
+      changedDates.add(inc.date);
+      continue;
+    }
+
+    const useIncWeight =
+      typeof inc.weightKg === 'number' &&
+      (typeof prev.weightTimestamp !== 'number' ||
+        (typeof inc.weightTimestamp === 'number' && inc.weightTimestamp >= prev.weightTimestamp));
+
+    const mergedItem: DailyHealthMetric = {
+      date: inc.date,
+      sleepMinutes: inc.sleepMinutes ?? prev.sleepMinutes,
+      deepSleepMinutes: inc.deepSleepMinutes ?? prev.deepSleepMinutes,
+      remSleepMinutes: inc.remSleepMinutes ?? prev.remSleepMinutes,
+      lightSleepMinutes: inc.lightSleepMinutes ?? prev.lightSleepMinutes,
+      sleepScore: inc.sleepScore ?? prev.sleepScore,
+      restingHeartRate: inc.restingHeartRate ?? prev.restingHeartRate,
+      avgHeartRate: inc.avgHeartRate ?? prev.avgHeartRate,
+      steps:
+        typeof inc.steps === 'number' && typeof prev.steps === 'number'
+          ? Math.max(inc.steps, prev.steps)
+          : (inc.steps ?? prev.steps),
+      activeCalories:
+        typeof inc.activeCalories === 'number' && typeof prev.activeCalories === 'number'
+          ? Math.max(inc.activeCalories, prev.activeCalories)
+          : (inc.activeCalories ?? prev.activeCalories),
+      weightKg: useIncWeight ? inc.weightKg : prev.weightKg,
+      weightTimestamp: useIncWeight ? (inc.weightTimestamp ?? prev.weightTimestamp) : prev.weightTimestamp,
+      source: inc.source,
+      updatedAt: Math.max(inc.updatedAt, prev.updatedAt),
+    };
+
+    byDate.set(inc.date, mergedItem);
+    changedDates.add(inc.date);
+  }
+
+  const merged = Array.from(byDate.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 365);
+  saveHealthMetrics(merged);
+
+  const changed = merged.filter((m) => changedDates.has(m.date));
+  return { merged, changed };
 }
 
 export function loadWorkouts(): WorkoutWithSets[] {
@@ -127,6 +235,111 @@ export function insertWorkout(
   );
   saveWorkoutsList(next);
   return next;
+}
+
+export function mergeImportedCardioWorkouts(
+  current: WorkoutWithSets[],
+  imported: ImportedCardioWorkout[],
+  unit: WeightUnit,
+  target1RM: number,
+): {
+  workouts: WorkoutWithSets[];
+  added: number;
+  updated: number;
+  changedWorkouts: WorkoutWithSets[];
+} {
+  const next = [...current];
+  let added = 0;
+  let updated = 0;
+  const changedWorkouts: WorkoutWithSets[] = [];
+
+  // Allocate unique numeric IDs safely
+  const existingIds = new Set(next.map((w) => w.workoutLog.id));
+  let seed = Date.now();
+  const nextNumericId = () => {
+    while (existingIds.has(seed)) {
+      seed += 1;
+    }
+    existingIds.add(seed);
+    return seed++;
+  };
+
+  for (const item of imported) {
+    const existingIdx = next.findIndex((w) => {
+      if (w.workoutLog.externalId && w.workoutLog.externalId === item.externalId) {
+        return true;
+      }
+      if (
+        w.workoutLog.cardioMetrics &&
+        Math.abs(w.workoutLog.timestamp - item.timestamp) <= 60_000 &&
+        w.workoutLog.cardioMetrics.sportType.toLowerCase() === item.sportType.toLowerCase()
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    const cardioMetrics = {
+      sportType: item.sportType.slice(0, 64),
+      ...(typeof item.distanceMeters === 'number' && item.distanceMeters >= 0
+        ? { distanceMeters: Math.round(item.distanceMeters) }
+        : {}),
+      ...(typeof item.caloriesBurned === 'number' && item.caloriesBurned >= 0
+        ? { caloriesBurned: Math.round(item.caloriesBurned) }
+        : {}),
+      ...(typeof item.avgHeartRate === 'number' && item.avgHeartRate >= 20 && item.avgHeartRate <= 250
+        ? { avgHeartRate: Math.round(item.avgHeartRate) }
+        : {}),
+      ...(typeof item.maxHeartRate === 'number' && item.maxHeartRate >= 20 && item.maxHeartRate <= 260
+        ? { maxHeartRate: Math.round(item.maxHeartRate) }
+        : {}),
+      ...(typeof item.steps === 'number' && item.steps >= 0 ? { steps: Math.round(item.steps) } : {}),
+    };
+
+    if (existingIdx >= 0) {
+      const prev = next[existingIdx];
+      const updatedEntry: WorkoutWithSets = {
+        workoutLog: {
+          ...prev.workoutLog,
+          sessionTitle: item.title.slice(0, 200),
+          timestamp: item.timestamp,
+          totalDurationSeconds: Math.max(0, Math.round(item.durationSeconds)),
+          source: item.source,
+          externalId: item.externalId.slice(0, 128),
+          cardioMetrics,
+        },
+        sets: prev.sets,
+      };
+      next[existingIdx] = updatedEntry;
+      changedWorkouts.push(updatedEntry);
+      updated += 1;
+    } else {
+      const workoutId = nextNumericId();
+      const createdEntry: WorkoutWithSets = {
+        workoutLog: {
+          id: workoutId,
+          sessionId: 0,
+          sessionTitle: item.title.slice(0, 200),
+          target1RM,
+          unit,
+          timestamp: item.timestamp,
+          totalDurationSeconds: Math.max(0, Math.round(item.durationSeconds)),
+          isCompleted: true,
+          source: item.source,
+          externalId: item.externalId.slice(0, 128),
+          cardioMetrics,
+        },
+        sets: [],
+      };
+      next.push(createdEntry);
+      changedWorkouts.push(createdEntry);
+      added += 1;
+    }
+  }
+
+  const sorted = next.sort((a, b) => b.workoutLog.timestamp - a.workoutLog.timestamp);
+  saveWorkoutsList(sorted);
+  return { workouts: sorted, added, updated, changedWorkouts };
 }
 
 export function deleteWorkoutById(current: WorkoutWithSets[], logId: number): WorkoutWithSets[] {

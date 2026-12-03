@@ -14,6 +14,9 @@
         "targetDeadlift": { "type": "number" },
         "weightUnit": { "type": "string", "enum": ["kg", "lbs"] },
         "bodyweightKg": { "type": "number" },
+        "bodyweightUpdatedAt": { "type": "number" },
+        "lastMiFitnessSyncAt": { "type": "number" },
+        "lastMiFitnessSyncSource": { "type": "string", "maxLength": 32 },
         "languageCode": { "type": "string", "maxLength": 16 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -22,7 +25,7 @@
     },
     "Workout": {
       "title": "Workout",
-      "description": "Logged workout sessions with exercises and sets",
+      "description": "Logged workout sessions with exercises, sets, or imported cardio/sport telemetry",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -30,6 +33,30 @@
         "sets": { "type": "array" }
       },
       "required": ["userId", "workoutLog", "sets"]
+    },
+    "DailyHealthMetric": {
+      "title": "DailyHealthMetric",
+      "description": "Daily biometric and activity summary synced from Mi Fitness or Android Health Connect",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "sleepMinutes": { "type": "number" },
+        "deepSleepMinutes": { "type": "number" },
+        "remSleepMinutes": { "type": "number" },
+        "lightSleepMinutes": { "type": "number" },
+        "sleepScore": { "type": "number" },
+        "restingHeartRate": { "type": "number" },
+        "avgHeartRate": { "type": "number" },
+        "steps": { "type": "number" },
+        "activeCalories": { "type": "number" },
+        "weightKg": { "type": "number" },
+        "weightTimestamp": { "type": "number" },
+        "source": { "type": "string", "enum": ["health_connect", "mi_fitness_csv"] },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "userId", "date", "source", "updatedAt"]
     },
     "CustomExercise": {
       "title": "CustomExercise",
@@ -84,6 +111,10 @@
     "/workouts/{workoutId}": {
       "schema": { "$ref": "Workout" },
       "description": "User workouts collection"
+    },
+    "/healthMetrics/{metricId}": {
+      "schema": { "$ref": "DailyHealthMetric" },
+      "description": "Daily biometric and Mi Fitness health summaries owned by user"
     },
     "/customExercises/{exerciseId}": {
       "schema": { "$ref": "CustomExercise" },

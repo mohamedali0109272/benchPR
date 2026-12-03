@@ -1,6 +1,7 @@
 import { arabicExercises, muscleNameArabic } from '../i18n/ArabicData';
 import {
   ALL_MUSCLE_GROUPS,
+  DailyHealthMetric,
   MUSCLE_DISPLAY_NAMES,
   MuscleGroup,
   MuscleRankInfo,
@@ -120,15 +121,32 @@ function getExerciseLabel(exerciseId: string, isArabic: boolean): string {
   return item.name;
 }
 
+function formatSleepDuration(minutes: number, isArabic: boolean): string {
+  const hrs = Math.floor(minutes / 60);
+  const mins = Math.round(minutes % 60);
+  if (isArabic) {
+    return mins > 0 ? `${hrs} س ${mins} د` : `${hrs} س`;
+  }
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+}
+
+function daysBetweenDateKey(dateKey: string, nowMs: number): number {
+  const parsed = Date.parse(`${dateKey}T12:00:00`);
+  if (!Number.isFinite(parsed)) return 999;
+  return Math.max(0, Math.round((nowMs - parsed) / (24 * 3600 * 1000)));
+}
+
 export function buildTrainingAdviceReport(
   workouts: WorkoutWithSets[],
   muscleRanks: Record<MuscleGroup, MuscleRankInfo>,
   weightUnit: WeightUnit,
   isArabic: boolean,
   nowMs: number,
+  healthMetrics: DailyHealthMetric[] = [],
 ): TrainingAdviceReport {
   const sorted = [...workouts].sort((a, b) => b.workoutLog.timestamp - a.workoutLog.timestamp);
   const completedWorkouts = sorted.filter((w) => w.sets.some((s) => s.isCompleted));
+  const sortedMetrics = [...healthMetrics].sort((a, b) => b.date.localeCompare(a.date));
 
   const hourMs = 3600 * 1000;
   const sevenDaysMs = 7 * 24 * hourMs;
@@ -224,7 +242,47 @@ export function buildTrainingAdviceReport(
     };
   });
 
-  if (completedWorkouts.length === 0) {
+  // Evaluate recent Mi Fitness systemic biometrics (sleep, resting HR, steps, cardio workouts)
+  const recentMetrics = sortedMetrics.filter((m) => daysBetweenDateKey(m.date, nowMs) <= 2);
+  const latestSleepMetric = recentMetrics.find((m) => typeof m.sleepMinutes === 'number' && m.sleepMinutes > 0);
+  const latestRhrMetric = recentMetrics.find(
+    (m) => typeof m.restingHeartRate === 'number' && m.restingHeartRate > 0,
+  );
+  const rhrBaselinePool = sortedMetrics
+    .filter((m) => daysBetweenDateKey(m.date, nowMs) <= 21 && typeof m.restingHeartRate === 'number')
+    .map((m) => m.restingHeartRate as number);
+  const baselineRhr =
+    rhrBaselinePool.length >= 3
+      ? Math.round((rhrBaselinePool.reduce((s, v) => s + v, 0) / rhrBaselinePool.length) * 10) / 10
+      : null;
+  const latestStepsMetric = recentMetrics.find((m) => typeof m.steps === 'number' && m.steps > 0);
+
+  const recentCardioSessions = sorted.filter(
+    (w) =>
+      w.workoutLog.cardioMetrics &&
+      nowMs - w.workoutLog.timestamp <= 36 * 3600 * 1000 &&
+      w.workoutLog.totalDurationSeconds >= 1200,
+  );
+
+  let biometricDelta = 0;
+  if (latestSleepMetric?.sleepMinutes) {
+    if (latestSleepMetric.sleepMinutes < 360) biometricDelta -= 15;
+    else if (latestSleepMetric.sleepMinutes < 420) biometricDelta -= 7;
+    else if (latestSleepMetric.sleepMinutes >= 450) biometricDelta += 4;
+  }
+  const rhrDelta =
+    latestRhrMetric?.restingHeartRate && baselineRhr !== null
+      ? Math.round((latestRhrMetric.restingHeartRate - baselineRhr) * 10) / 10
+      : null;
+  if (rhrDelta !== null) {
+    if (rhrDelta >= 5) biometricDelta -= 12;
+    else if (rhrDelta >= 3) biometricDelta -= 6;
+  }
+  if ((latestStepsMetric?.steps ?? 0) >= 15000 || recentCardioSessions.length > 0) {
+    biometricDelta -= 4;
+  }
+
+  if (completedWorkouts.length === 0 && recentMetrics.length === 0 && recentCardioSessions.length === 0) {
     return {
       hasData: false,
       overallReadinessPercent: 100,
@@ -234,12 +292,108 @@ export function buildTrainingAdviceReport(
   }
 
   const workedMuscles = muscleRecovery.filter((m) => m.hoursSinceLastWorked !== null);
-  const overallReadinessPercent =
+  const muscularReadiness =
     workedMuscles.length > 0
       ? Math.round(workedMuscles.reduce((sum, m) => sum + m.recoveryPercent, 0) / workedMuscles.length)
       : 100;
+  const overallReadinessPercent = Math.max(15, Math.min(100, muscularReadiness + biometricDelta));
 
   const advices: TrainingAdviceItem[] = [];
+
+  // 0. Systemic Biometric Advice (Mi Fitness Sleep, Resting HR, & Cardio Load)
+  if (latestSleepMetric?.sleepMinutes) {
+    const mins = latestSleepMetric.sleepMinutes;
+    const sleepFormatted = formatSleepDuration(mins, isArabic);
+    if (mins < 390) {
+      advices.push({
+        id: 'mi_low_sleep',
+        category: 'recovery',
+        tone: 'caution',
+        meta: isArabic ? `النوم (Mi Fitness) · ${sleepFormatted}` : `Sleep (Mi Fitness) · ${sleepFormatted}`,
+        title: isArabic
+          ? `نوم قصير الليلة الماضية (${sleepFormatted})`
+          : `Short sleep detected (${sleepFormatted})`,
+        summary: isArabic
+          ? `سجّل Mi Fitness نوماً أقل من 6.5 ساعات. خفّض أوزان القمة بنسبة 5–10% اليوم أو ركّز على مجموعات تقنية بدل محاولات 1RM القصوى.`
+          : `Mi Fitness recorded under 6.5 hours of sleep. Trim top-set intensity by 5–10% today or prioritize crisp technique work over maximal 1RM attempts.`,
+      });
+    } else if (mins >= 450 && (rhrDelta === null || rhrDelta < 3)) {
+      const deepPart =
+        typeof latestSleepMetric.deepSleepMinutes === 'number' && latestSleepMetric.deepSleepMinutes > 0
+          ? isArabic
+            ? ` (نوم عميق ${formatSleepDuration(latestSleepMetric.deepSleepMinutes, true)})`
+            : ` (${formatSleepDuration(latestSleepMetric.deepSleepMinutes, false)} deep sleep)`
+          : '';
+      advices.push({
+        id: 'mi_optimal_sleep',
+        category: 'recovery',
+        tone: 'positive',
+        meta: isArabic ? `النوم (Mi Fitness) · ${sleepFormatted}` : `Sleep (Mi Fitness) · ${sleepFormatted}`,
+        title: isArabic
+          ? `استشفاء عصبي ممتاز (${sleepFormatted})`
+          : `Strong overnight sleep (${sleepFormatted})`,
+        summary: isArabic
+          ? `حصلت على ${sleepFormatted} من النوم${deepPart} مع ثبات معدل النبض أثناء الراحة. نافذة مثالية للأوزان الثقيلة أو كسر رقم قياسي.`
+          : `You logged ${sleepFormatted} of sleep${deepPart} with steady resting heart rate. Ideal systemic readiness for heavy compound top sets.`,
+      });
+    }
+  }
+
+  if (rhrDelta !== null && latestRhrMetric?.restingHeartRate && rhrDelta >= 4 && baselineRhr !== null) {
+    advices.push({
+      id: 'mi_rhr_elevated',
+      category: 'recovery',
+      tone: 'caution',
+      meta: isArabic
+        ? `نبض الراحة · ${latestRhrMetric.restingHeartRate} نبضة/د (المعدل ${baselineRhr})`
+        : `Resting HR · ${latestRhrMetric.restingHeartRate} bpm (baseline ${baselineRhr})`,
+      title: isArabic
+        ? `ارتفاع نبض الراحة (+${rhrDelta} نبضة/د عن المعتاد)`
+        : `Elevated resting heart rate (+${rhrDelta} bpm above baseline)`,
+      summary: isArabic
+        ? `معدل النبض أثناء الراحة أعلى من متوسط آخر 3 أسابيع. يشير ذلك إلى إجهاد جهازي متراكم—حافظ على جهد RPE 7–8 أو خذ يوماً للاستشفاء النشط.`
+        : `Your resting heart rate is elevated above your 3-week baseline, signaling systemic strain. Keep lifting around RPE 7–8 or schedule active recovery.`,
+    });
+  }
+
+  if (recentCardioSessions.length > 0 || (latestStepsMetric?.steps ?? 0) >= 14000) {
+    const cardioSession = recentCardioSessions[0];
+    const cardioMin = cardioSession ? Math.round(cardioSession.workoutLog.totalDurationSeconds / 60) : 0;
+    const sportName = cardioSession?.workoutLog.cardioMetrics?.sportType ?? 'Cardio';
+    const stepsCount = latestStepsMetric?.steps ?? 0;
+
+    advices.push({
+      id: 'mi_cardio_interference',
+      category: 'balance',
+      tone: 'action',
+      meta: isArabic
+        ? cardioSession
+          ? `كارديو (Mi Fitness) · ${cardioMin} د`
+          : `النشاط اليومي · ${stepsCount.toLocaleString()} خطوة`
+        : cardioSession
+          ? `Cardio (Mi Fitness) · ${cardioMin}m ${sportName}`
+          : `Daily activity · ${stepsCount.toLocaleString()} steps`,
+      title: isArabic
+        ? `حمل عالٍ على الجزء السفلي من النشاط الهوائي`
+        : `Factor recent cardio load into leg recovery`,
+      summary: isArabic
+        ? cardioSession
+          ? `أكملت جلسة ${sportName} لمدة ${cardioMin} دقيقة مؤخراً. امنح عضلات الساقين هامش راحة إضافي قبل السكوات أو الديدلفت الثقيل، أو ركّز اليوم على الجزء العلوي.`
+          : `سجلت ${stepsCount.toLocaleString()} خطوة مؤخراً. خذ إحماءً إضافياً للورك والكاحل إذا كان لديك تمرين سكوات اليوم.`
+        : cardioSession
+          ? `You logged a ${cardioMin}m ${sportName} session recently. Avoid pairing maximal Squat or Deadlift PR attempts right after heavy lower-body cardio.`
+          : `High step volume (${stepsCount.toLocaleString()} steps) adds mild lower-body fatigue. Add extra hip warm-up sets before heavy Squat or Deadlift work.`,
+    });
+  }
+
+  if (completedWorkouts.length === 0) {
+    return {
+      hasData: true,
+      overallReadinessPercent,
+      muscleRecovery,
+      advices,
+    };
+  }
 
   // 1. Recovery & Readiness Advice (what to train vs rest today)
   const fatiguedMuscles = muscleRecovery

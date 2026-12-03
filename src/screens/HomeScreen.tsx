@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Clock, Columns3, Dumbbell, Edit3, Flame, Play, Plus, TrendingUp } from 'lucide-react';
 import { Edit1RMModal, TargetLiftKind } from '../components/Edit1RMModal';
 import { ExercisePickerModal } from '../components/ExercisePickerModal';
+import { MiFitnessSummaryCard } from '../components/MiFitnessSummaryCard';
 import { OneRMTrendCard } from '../components/OneRMTrendCard';
 import { RecoveryAdviceCard } from '../components/RecoveryAdviceCard';
 import { useWorkout } from '../context/WorkoutContext';
@@ -321,6 +322,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* 30-Day Estimated 1RM Trend */}
       <OneRMTrendCard />
+
+      {/* Mi Fitness Health Summary */}
+      <MiFitnessSummaryCard variant="dashboard" />
 
       {/* Recovery & Performance Advice */}
       <RecoveryAdviceCard

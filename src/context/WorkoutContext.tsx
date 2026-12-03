@@ -5,6 +5,8 @@ import { RankingEngine } from '../data/RankingEngine';
 import { Splits } from '../data/Splits';
 import { auth, db, handleFirestoreError, onAuthStateChanged, OperationType } from '../services/firebase';
 import { doc, getDoc, setDoc, updateDoc, collection, getDocs, deleteDoc, query, where } from 'firebase/firestore';
+import { parseMiFitnessFiles } from '../data/miFitnessImporter';
+import { getHealthConnectAvailability, syncFromHealthConnect } from '../services/healthConnect';
 import {
   computeBestBenchLifted,
   computeBestDeadliftLifted,
@@ -14,8 +16,11 @@ import {
   findLastExerciseSets,
   insertWorkout,
   loadCustomAccessories,
+  loadHealthMetrics,
   loadPreferences,
   loadWorkouts,
+  mergeHealthMetrics,
+  mergeImportedCardioWorkouts,
   resolveLanguage,
   saveCustomAccessories,
   savePreferences,
@@ -27,10 +32,15 @@ import {
   ActiveExerciseState,
   ActiveWorkoutState,
   AppLanguage,
+  DailyHealthMetric,
   ExerciseItem,
   ExerciseSetState,
   ExerciseTemplate,
+  HealthConnectAvailability,
+  HealthDataSource,
   LoggedSet,
+  MiFitnessImportSummary,
+  MiFitnessSyncPayload,
   MuscleGroup,
   MuscleRankInfo,
   OverallRank,
@@ -48,6 +58,15 @@ interface WorkoutContextValue {
   targetDeadlift1RM: number;
   weightUnit: WeightUnit;
   bodyweightKg: number;
+  bodyweightUpdatedAt: number | null;
+  lastMiFitnessSyncAt: number | null;
+  lastMiFitnessSyncSource: HealthDataSource | null;
+  healthMetrics: DailyHealthMetric[];
+  latestHealthMetric: DailyHealthMetric | null;
+  healthConnectAvailability: HealthConnectAvailability;
+  miFitnessSyncing: boolean;
+  miFitnessError: string | null;
+  lastImportSummary: MiFitnessImportSummary | null;
   language: AppLanguage;
   historyWorkouts: WorkoutWithSets[];
   bestBenchLifted: number | null;
@@ -73,6 +92,9 @@ interface WorkoutContextValue {
   updateTargetsAndUnit: (targets: { bench: number; squat: number; deadlift: number; unit: WeightUnit }) => void;
   setLanguage: (lang: AppLanguage) => void;
   updateBodyweightKg: (kg: number) => void;
+  importMiFitnessFiles: (files: FileList | File[]) => Promise<MiFitnessImportSummary>;
+  syncHealthConnect: (daysBack?: number) => Promise<MiFitnessImportSummary>;
+  clearMiFitnessError: () => void;
   startSplitDay: (splitId: string, dayIndex: number) => void;
   startQuickWorkout: (exerciseId?: string | null) => void;
   startLiftGoalWorkout: (liftKind: TargetLiftKind) => void;
@@ -97,17 +119,45 @@ interface WorkoutContextValue {
 const WorkoutContext = createContext<WorkoutContextValue | null>(null);
 
 function sanitizeWorkoutForCloud(w: WorkoutWithSets, userId: string) {
+  const log = w.workoutLog;
+  const cardio = log.cardioMetrics;
+  const sanitizedCardio = cardio
+    ? {
+        sportType: String(cardio.sportType || 'Cardio Session').slice(0, 64),
+        ...(typeof cardio.distanceMeters === 'number' && Number.isFinite(cardio.distanceMeters) && cardio.distanceMeters >= 0
+          ? { distanceMeters: Math.round(cardio.distanceMeters) }
+          : {}),
+        ...(typeof cardio.caloriesBurned === 'number' && Number.isFinite(cardio.caloriesBurned) && cardio.caloriesBurned >= 0
+          ? { caloriesBurned: Math.round(cardio.caloriesBurned) }
+          : {}),
+        ...(typeof cardio.avgHeartRate === 'number' && cardio.avgHeartRate >= 20 && cardio.avgHeartRate <= 250
+          ? { avgHeartRate: Math.round(cardio.avgHeartRate) }
+          : {}),
+        ...(typeof cardio.maxHeartRate === 'number' && cardio.maxHeartRate >= 20 && cardio.maxHeartRate <= 260
+          ? { maxHeartRate: Math.round(cardio.maxHeartRate) }
+          : {}),
+        ...(typeof cardio.steps === 'number' && Number.isFinite(cardio.steps) && cardio.steps >= 0
+          ? { steps: Math.round(cardio.steps) }
+          : {}),
+      }
+    : undefined;
+
   return {
     userId,
     workoutLog: {
-      id: Number(w.workoutLog.id),
-      sessionId: Number(w.workoutLog.sessionId ?? 0),
-      sessionTitle: String(w.workoutLog.sessionTitle || 'Workout').slice(0, 200),
-      target1RM: Number(w.workoutLog.target1RM || 100),
-      unit: w.workoutLog.unit === 'lbs' ? 'lbs' : 'kg',
-      timestamp: Number(w.workoutLog.timestamp || Date.now()),
-      totalDurationSeconds: Number(w.workoutLog.totalDurationSeconds || 0),
-      isCompleted: Boolean(w.workoutLog.isCompleted),
+      id: Number(log.id),
+      sessionId: Number(log.sessionId ?? 0),
+      sessionTitle: String(log.sessionTitle || 'Workout').slice(0, 200),
+      target1RM: Number(log.target1RM || 100),
+      unit: log.unit === 'lbs' ? 'lbs' : 'kg',
+      timestamp: Number(log.timestamp || Date.now()),
+      totalDurationSeconds: Number(log.totalDurationSeconds || 0),
+      isCompleted: Boolean(log.isCompleted),
+      ...(log.source === 'manual' || log.source === 'mi_fitness' || log.source === 'health_connect'
+        ? { source: log.source }
+        : {}),
+      ...(log.externalId ? { externalId: String(log.externalId).slice(0, 128) } : {}),
+      ...(sanitizedCardio ? { cardioMetrics: sanitizedCardio } : {}),
     },
     sets: (Array.isArray(w.sets) ? w.sets : []).slice(0, 200).map((s) => ({
       id: Number(s.id),
@@ -132,6 +182,50 @@ function sanitizeWorkoutForCloud(w: WorkoutWithSets, userId: string) {
   };
 }
 
+function sanitizeHealthMetricForCloud(m: DailyHealthMetric, userId: string) {
+  const metricId = `${userId}_${m.date}`.slice(0, 128);
+  return {
+    id: metricId,
+    userId,
+    date: m.date,
+    source: m.source,
+    updatedAt: Number(m.updatedAt || Date.now()),
+    ...(typeof m.sleepMinutes === 'number' && m.sleepMinutes >= 0 && m.sleepMinutes <= 1440
+      ? { sleepMinutes: Math.round(m.sleepMinutes) }
+      : {}),
+    ...(typeof m.deepSleepMinutes === 'number' && m.deepSleepMinutes >= 0 && m.deepSleepMinutes <= 1440
+      ? { deepSleepMinutes: Math.round(m.deepSleepMinutes) }
+      : {}),
+    ...(typeof m.remSleepMinutes === 'number' && m.remSleepMinutes >= 0 && m.remSleepMinutes <= 1440
+      ? { remSleepMinutes: Math.round(m.remSleepMinutes) }
+      : {}),
+    ...(typeof m.lightSleepMinutes === 'number' && m.lightSleepMinutes >= 0 && m.lightSleepMinutes <= 1440
+      ? { lightSleepMinutes: Math.round(m.lightSleepMinutes) }
+      : {}),
+    ...(typeof m.sleepScore === 'number' && m.sleepScore >= 0 && m.sleepScore <= 100
+      ? { sleepScore: Math.round(m.sleepScore) }
+      : {}),
+    ...(typeof m.restingHeartRate === 'number' && m.restingHeartRate >= 20 && m.restingHeartRate <= 220
+      ? { restingHeartRate: Math.round(m.restingHeartRate) }
+      : {}),
+    ...(typeof m.avgHeartRate === 'number' && m.avgHeartRate >= 20 && m.avgHeartRate <= 240
+      ? { avgHeartRate: Math.round(m.avgHeartRate) }
+      : {}),
+    ...(typeof m.steps === 'number' && m.steps >= 0 && m.steps <= 300000
+      ? { steps: Math.round(m.steps) }
+      : {}),
+    ...(typeof m.activeCalories === 'number' && m.activeCalories >= 0 && m.activeCalories <= 30000
+      ? { activeCalories: Math.round(m.activeCalories) }
+      : {}),
+    ...(typeof m.weightKg === 'number' && m.weightKg >= 20 && m.weightKg <= 400
+      ? { weightKg: Math.round(m.weightKg * 10) / 10 }
+      : {}),
+    ...(typeof m.weightTimestamp === 'number' && m.weightTimestamp > 0
+      ? { weightTimestamp: Math.round(m.weightTimestamp) }
+      : {}),
+  };
+}
+
 function buildUserCreatePayload(
   user: { uid: string; email: string | null; displayName: string | null; photoURL: string | null },
   p: StoredPreferences,
@@ -146,6 +240,15 @@ function buildUserCreatePayload(
     bodyweightKg: p.bodyweightKg,
     createdAt: new Date().toISOString(),
   };
+  if (typeof p.bodyweightUpdatedAt === 'number' && p.bodyweightUpdatedAt >= 0) {
+    payload.bodyweightUpdatedAt = p.bodyweightUpdatedAt;
+  }
+  if (typeof p.lastMiFitnessSyncAt === 'number' && p.lastMiFitnessSyncAt >= 0) {
+    payload.lastMiFitnessSyncAt = p.lastMiFitnessSyncAt;
+  }
+  if (p.lastMiFitnessSyncSource) {
+    payload.lastMiFitnessSyncSource = p.lastMiFitnessSyncSource;
+  }
   if (user.displayName) {
     payload.displayName = user.displayName.slice(0, 128);
   }
@@ -178,6 +281,10 @@ function buildActiveExercise(template: ExerciseTemplate, targetWeight: number): 
 export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [prefs, setPrefs] = useState<StoredPreferences>(() => loadPreferences());
   const [historyWorkouts, setHistoryWorkouts] = useState<WorkoutWithSets[]>(() => loadWorkouts());
+  const [healthMetrics, setHealthMetrics] = useState<DailyHealthMetric[]>(() => loadHealthMetrics());
+  const [miFitnessSyncing, setMiFitnessSyncing] = useState(false);
+  const [miFitnessError, setMiFitnessError] = useState<string | null>(null);
+  const [lastImportSummary, setLastImportSummary] = useState<MiFitnessImportSummary | null>(null);
   const [customAccessories, setCustomAccessories] = useState<string[]>(() => loadCustomAccessories());
   const [activeWorkout, setActiveWorkout] = useState<ActiveWorkoutState | null>(null);
   const [timerSecondsRemaining, setTimerSecondsRemaining] = useState(0);
@@ -186,6 +293,13 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const timerIntervalRef = useRef<number | null>(null);
   const prefsRef = useRef<StoredPreferences>(prefs);
   prefsRef.current = prefs;
+  const healthMetricsRef = useRef<DailyHealthMetric[]>(healthMetrics);
+  healthMetricsRef.current = healthMetrics;
+  const historyWorkoutsRef = useRef<WorkoutWithSets[]>(historyWorkouts);
+  historyWorkoutsRef.current = historyWorkouts;
+
+  const healthConnectAvailability = useMemo(() => getHealthConnectAvailability(), []);
+  const latestHealthMetric = useMemo(() => healthMetrics[0] ?? null, [healthMetrics]);
 
   const language = useMemo(() => resolveLanguage(prefs.languageCode), [prefs.languageCode]);
 
@@ -388,6 +502,7 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           handleFirestoreError(err, OperationType.GET, userPath);
         }
 
+        let syncedPrefs = currentPrefs;
         let workoutsToPublish: WorkoutWithSets[] = [];
         if (userSnap.exists()) {
           const data = userSnap.data();
@@ -397,8 +512,21 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
             targetDeadlift1RM: typeof data.targetDeadlift === 'number' && data.targetDeadlift > 0 ? data.targetDeadlift : currentPrefs.targetDeadlift1RM,
             weightUnit: data.weightUnit === 'lbs' ? 'lbs' : data.weightUnit === 'kg' ? 'kg' : currentPrefs.weightUnit,
             bodyweightKg: typeof data.bodyweightKg === 'number' && data.bodyweightKg >= 20 && data.bodyweightKg <= 400 ? data.bodyweightKg : currentPrefs.bodyweightKg,
+            bodyweightUpdatedAt:
+              typeof data.bodyweightUpdatedAt === 'number' && data.bodyweightUpdatedAt >= 0
+                ? data.bodyweightUpdatedAt
+                : currentPrefs.bodyweightUpdatedAt,
+            lastMiFitnessSyncAt:
+              typeof data.lastMiFitnessSyncAt === 'number' && data.lastMiFitnessSyncAt >= 0
+                ? data.lastMiFitnessSyncAt
+                : currentPrefs.lastMiFitnessSyncAt,
+            lastMiFitnessSyncSource:
+              data.lastMiFitnessSyncSource === 'health_connect' || data.lastMiFitnessSyncSource === 'mi_fitness_csv'
+                ? data.lastMiFitnessSyncSource
+                : currentPrefs.lastMiFitnessSyncSource,
             languageCode: typeof data.languageCode === 'string' ? data.languageCode : currentPrefs.languageCode,
           };
+          syncedPrefs = cloudPrefs;
           setPrefs(cloudPrefs);
           savePreferences(cloudPrefs);
         } else {
@@ -445,8 +573,34 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         }
 
+        // Sync Mi Fitness / Health Connect daily metrics
+        const metricsRef = collection(db, 'healthMetrics');
+        const metricsQuery = query(metricsRef, where('userId', '==', user.uid));
+        let metricsSnap;
+        try {
+          metricsSnap = await getDocs(metricsQuery);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, 'healthMetrics');
+        }
+
+        const localMetrics = loadHealthMetrics();
+        if (!metricsSnap.empty) {
+          const cloudMetrics = metricsSnap.docs.map((d) => d.data() as DailyHealthMetric);
+          const { merged } = mergeHealthMetrics(localMetrics, cloudMetrics);
+          setHealthMetrics(merged);
+        } else if (localMetrics.length > 0) {
+          for (const m of localMetrics.slice(0, 60)) {
+            const metricDocId = `${user.uid}_${m.date}`.slice(0, 128);
+            try {
+              await setDoc(doc(db, 'healthMetrics', metricDocId), sanitizeHealthMetricForCloud(m, user.uid));
+            } catch (err) {
+              handleFirestoreError(err, OperationType.CREATE, `healthMetrics/${metricDocId}`);
+            }
+          }
+        }
+
         // Publish public profile, then load community leaderboard & activities
-        await publishPublicProfile(user, prefsRef.current, workoutsToPublish);
+        await publishPublicProfile(user, syncedPrefs, workoutsToPublish);
         await Promise.all([fetchCommunity(), fetchActivities()]);
       } catch (err) {
         console.error('Firestore sync error on login:', err);
@@ -468,6 +622,9 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           targetDeadlift: number;
           weightUnit: WeightUnit;
           bodyweightKg: number;
+          bodyweightUpdatedAt?: number;
+          lastMiFitnessSyncAt?: number;
+          lastMiFitnessSyncSource?: HealthDataSource;
           updatedAt: string;
           languageCode?: string;
         } = {
@@ -478,6 +635,15 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           bodyweightKg: next.bodyweightKg,
           updatedAt: new Date().toISOString(),
         };
+        if (typeof next.bodyweightUpdatedAt === 'number' && next.bodyweightUpdatedAt >= 0) {
+          updatePayload.bodyweightUpdatedAt = next.bodyweightUpdatedAt;
+        }
+        if (typeof next.lastMiFitnessSyncAt === 'number' && next.lastMiFitnessSyncAt >= 0) {
+          updatePayload.lastMiFitnessSyncAt = next.lastMiFitnessSyncAt;
+        }
+        if (next.lastMiFitnessSyncSource) {
+          updatePayload.lastMiFitnessSyncSource = next.lastMiFitnessSyncSource;
+        }
         if (next.languageCode) {
           updatePayload.languageCode = next.languageCode.slice(0, 16);
         }
@@ -598,9 +764,149 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const updateBodyweightKg = useCallback(
     (kg: number) => {
       if (!Number.isFinite(kg) || kg < 20.0 || kg > 400.0) return;
-      updatePrefs((p) => ({ ...p, bodyweightKg: kg }));
+      const now = Date.now();
+      updatePrefs((p) => ({ ...p, bodyweightKg: kg, bodyweightUpdatedAt: now }));
     },
     [updatePrefs],
+  );
+
+  const clearMiFitnessError = useCallback(() => {
+    setMiFitnessError(null);
+  }, []);
+
+  const applySyncPayload = useCallback(
+    async (payload: MiFitnessSyncPayload): Promise<MiFitnessImportSummary> => {
+      const currentMetrics = healthMetricsRef.current;
+      const { merged, changed } = mergeHealthMetrics(currentMetrics, payload.dailyMetrics);
+      setHealthMetrics(merged);
+
+      const currentPrefs = prefsRef.current;
+      const { workouts: nextWorkouts, added, updated, changedWorkouts } = mergeImportedCardioWorkouts(
+        historyWorkoutsRef.current,
+        payload.cardioWorkouts,
+        currentPrefs.weightUnit,
+        currentPrefs.target1RM,
+      );
+      if (changedWorkouts.length > 0) {
+        setHistoryWorkouts(nextWorkouts);
+      }
+
+      // Check newest bodyweight record across payload & merged metrics
+      let syncedBodyweightKg: number | null = null;
+      let candidateWeightKg = payload.latestWeightKg;
+      let candidateWeightTs = payload.latestWeightTimestamp;
+      if (candidateWeightKg === undefined) {
+        for (const m of merged) {
+          if (typeof m.weightKg === 'number' && m.weightKg >= 20 && m.weightKg <= 400) {
+            candidateWeightKg = m.weightKg;
+            candidateWeightTs = m.weightTimestamp ?? Date.parse(`${m.date}T12:00:00`);
+            break;
+          }
+        }
+      }
+
+      const incomingBwTs = candidateWeightTs ?? payload.syncedAt;
+      const shouldUpdateBw =
+        typeof candidateWeightKg === 'number' &&
+        candidateWeightKg >= 20 &&
+        candidateWeightKg <= 400 &&
+        (currentPrefs.bodyweightUpdatedAt === null || incomingBwTs >= currentPrefs.bodyweightUpdatedAt);
+
+      if (shouldUpdateBw && candidateWeightKg !== undefined) {
+        syncedBodyweightKg = Math.round(candidateWeightKg * 10) / 10;
+      }
+
+      updatePrefs((p) => ({
+        ...p,
+        ...(syncedBodyweightKg !== null
+          ? { bodyweightKg: syncedBodyweightKg, bodyweightUpdatedAt: incomingBwTs }
+          : {}),
+        lastMiFitnessSyncAt: payload.syncedAt,
+        lastMiFitnessSyncSource: payload.source,
+      }));
+
+      const user = auth.currentUser;
+      if (user) {
+        for (const m of changed.slice(0, 90)) {
+          const metricId = `${user.uid}_${m.date}`.slice(0, 128);
+          setDoc(doc(db, 'healthMetrics', metricId), sanitizeHealthMetricForCloud(m, user.uid)).catch((err) => {
+            try {
+              handleFirestoreError(err, OperationType.WRITE, `healthMetrics/${metricId}`);
+            } catch (loggedErr) {
+              console.error('Failed saving health metric:', loggedErr);
+            }
+          });
+        }
+
+        for (const w of changedWorkouts.slice(0, 60)) {
+          const workoutId = String(w.workoutLog.id);
+          setDoc(doc(db, 'workouts', workoutId), sanitizeWorkoutForCloud(w, user.uid)).catch((err) => {
+            try {
+              handleFirestoreError(err, OperationType.WRITE, `workouts/${workoutId}`);
+            } catch (loggedErr) {
+              console.error('Failed saving imported workout:', loggedErr);
+            }
+          });
+        }
+
+        if (syncedBodyweightKg !== null) {
+          publishPublicProfile(
+            user,
+            { ...currentPrefs, bodyweightKg: syncedBodyweightKg },
+            nextWorkouts,
+          );
+        }
+      }
+
+      const summary: MiFitnessImportSummary = {
+        source: payload.source,
+        daysImported: payload.dailyMetrics.length,
+        cardioAdded: added,
+        cardioUpdated: updated,
+        syncedBodyweightKg,
+        syncedAt: payload.syncedAt,
+      };
+      setLastImportSummary(summary);
+      setMiFitnessError(null);
+      return summary;
+    },
+    [publishPublicProfile, updatePrefs],
+  );
+
+  const importMiFitnessFiles = useCallback(
+    async (files: FileList | File[]): Promise<MiFitnessImportSummary> => {
+      setMiFitnessSyncing(true);
+      setMiFitnessError(null);
+      try {
+        const report = await parseMiFitnessFiles(files);
+        return await applySyncPayload(report.payload);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import Mi Fitness file.';
+        setMiFitnessError(msg);
+        throw err;
+      } finally {
+        setMiFitnessSyncing(false);
+      }
+    },
+    [applySyncPayload],
+  );
+
+  const syncHealthConnect = useCallback(
+    async (daysBack = 30): Promise<MiFitnessImportSummary> => {
+      setMiFitnessSyncing(true);
+      setMiFitnessError(null);
+      try {
+        const payload = await syncFromHealthConnect(daysBack);
+        return await applySyncPayload(payload);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to sync Health Connect.';
+        setMiFitnessError(msg);
+        throw err;
+      } finally {
+        setMiFitnessSyncing(false);
+      }
+    },
+    [applySyncPayload],
   );
 
   const stopTimer = useCallback(() => {
@@ -1162,6 +1468,15 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     targetDeadlift1RM: prefs.targetDeadlift1RM,
     weightUnit: prefs.weightUnit,
     bodyweightKg: prefs.bodyweightKg,
+    bodyweightUpdatedAt: prefs.bodyweightUpdatedAt,
+    lastMiFitnessSyncAt: prefs.lastMiFitnessSyncAt,
+    lastMiFitnessSyncSource: prefs.lastMiFitnessSyncSource,
+    healthMetrics,
+    latestHealthMetric,
+    healthConnectAvailability,
+    miFitnessSyncing,
+    miFitnessError,
+    lastImportSummary,
     language,
     historyWorkouts,
     bestBenchLifted,
@@ -1186,6 +1501,9 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     updateTargetsAndUnit,
     setLanguage,
     updateBodyweightKg,
+    importMiFitnessFiles,
+    syncHealthConnect,
+    clearMiFitnessError,
     startSplitDay,
     startQuickWorkout,
     startLiftGoalWorkout,
