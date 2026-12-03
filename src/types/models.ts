@@ -180,6 +180,24 @@ export type HealthConnectAvailability =
   | 'unsupported'
   | 'web_only';
 
+export type HealthConnectPermissionType =
+  | 'steps'
+  | 'sleep'
+  | 'heartRate'
+  | 'restingHeartRate'
+  | 'activeCalories'
+  | 'weight'
+  | 'exercise';
+
+export interface HealthConnectPermissionStatus {
+  availability: HealthConnectAvailability;
+  grantedCount: number;
+  totalCount: number;
+  allGranted: boolean;
+  hasCorePermissions: boolean;
+  grantedTypes: HealthConnectPermissionType[];
+}
+
 export interface CardioMetrics {
   sportType: string;
   distanceMeters?: number;
@@ -212,6 +230,8 @@ export interface DailyHealthMetric {
   sleepScore?: number;
   restingHeartRate?: number;
   avgHeartRate?: number;
+  latestHeartRate?: number;
+  latestHeartRateTimestamp?: number;
   steps?: number;
   activeCalories?: number;
   weightKg?: number;
@@ -328,6 +348,15 @@ export interface ActivityEntity {
   photoURL?: string;
   message: string;
   timestamp: number;
+}
+
+export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
+
+export interface AdviceNotificationSettings {
+  enabled: boolean;
+  notifyAfterWorkout: boolean;
+  dailyReminderEnabled: boolean;
+  dailyReminderTime: string; // HH:mm
 }
 
 export type AppRoute = 'home' | 'splits' | 'split-detail' | 'muscles' | 'exercises' | 'session' | 'history' | 'community' | 'account';

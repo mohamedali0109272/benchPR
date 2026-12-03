@@ -1,12 +1,30 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ExerciseLibrary } from '../data/ExerciseLibrary';
-import { RankingEngine } from '../data/RankingEngine';
+import { formatPlainWeight, RankingEngine } from '../data/RankingEngine';
 import { Splits } from '../data/Splits';
 import { auth, db, handleFirestoreError, onAuthStateChanged, OperationType } from '../services/firebase';
 import { doc, getDoc, setDoc, updateDoc, collection, getDocs, deleteDoc, query, where } from 'firebase/firestore';
 import { parseMiFitnessFiles } from '../data/miFitnessImporter';
-import { getHealthConnectAvailability, syncFromHealthConnect } from '../services/healthConnect';
+import { buildTrainingAdviceReport } from '../data/TrainingAdvisor';
+import {
+  getHealthConnectAvailability,
+  getHealthConnectPermissionStatus,
+  openHealthConnectSettings as openNativeHealthConnectSettings,
+  requestHealthConnectPermissions as requestNativeHealthConnectPermissions,
+  subscribeHealthConnectResume,
+  syncFromHealthConnect,
+} from '../services/healthConnect';
+import { HomeWidgetSnapshot, pushWidgetSnapshot } from '../services/homeWidget';
+import {
+  dispatchAdviceNotification,
+  getLocalDateKey,
+  getNotificationPermissionState,
+  isNativeAndroidNotifications,
+  requestAdviceNotificationPermission,
+  SendAdviceNotificationResult,
+  syncScheduledAdviceNotification,
+} from '../services/notifications';
 import {
   computeBestBenchLifted,
   computeBestDeadliftLifted,
@@ -31,18 +49,21 @@ import { TargetLiftKind } from '../components/Edit1RMModal';
 import {
   ActiveExerciseState,
   ActiveWorkoutState,
+  AdviceNotificationSettings,
   AppLanguage,
   DailyHealthMetric,
   ExerciseItem,
   ExerciseSetState,
   ExerciseTemplate,
   HealthConnectAvailability,
+  HealthConnectPermissionStatus,
   HealthDataSource,
   LoggedSet,
   MiFitnessImportSummary,
   MiFitnessSyncPayload,
   MuscleGroup,
   MuscleRankInfo,
+  NotificationPermissionState,
   OverallRank,
   WeightUnit,
   WorkoutSessionTemplate,
@@ -64,6 +85,7 @@ interface WorkoutContextValue {
   healthMetrics: DailyHealthMetric[];
   latestHealthMetric: DailyHealthMetric | null;
   healthConnectAvailability: HealthConnectAvailability;
+  healthConnectPermissions: HealthConnectPermissionStatus | null;
   miFitnessSyncing: boolean;
   miFitnessError: string | null;
   lastImportSummary: MiFitnessImportSummary | null;
@@ -94,7 +116,15 @@ interface WorkoutContextValue {
   updateBodyweightKg: (kg: number) => void;
   importMiFitnessFiles: (files: FileList | File[]) => Promise<MiFitnessImportSummary>;
   syncHealthConnect: (daysBack?: number) => Promise<MiFitnessImportSummary>;
+  refreshHealthConnectPermissions: () => Promise<HealthConnectPermissionStatus | null>;
+  requestHealthConnectPermissions: () => Promise<HealthConnectPermissionStatus | null>;
+  openHealthConnectSettings: () => boolean;
   clearMiFitnessError: () => void;
+  homeWidgetSnapshot: HomeWidgetSnapshot;
+  notificationPermission: NotificationPermissionState;
+  adviceNotificationSettings: AdviceNotificationSettings;
+  updateAdviceNotificationSettings: (patch: Partial<AdviceNotificationSettings>) => Promise<NotificationPermissionState>;
+  sendAdviceNotificationNow: () => Promise<SendAdviceNotificationResult>;
   startSplitDay: (splitId: string, dayIndex: number) => void;
   startQuickWorkout: (exerciseId?: string | null) => void;
   startLiftGoalWorkout: (liftKind: TargetLiftKind) => void;
@@ -211,6 +241,12 @@ function sanitizeHealthMetricForCloud(m: DailyHealthMetric, userId: string) {
     ...(typeof m.avgHeartRate === 'number' && m.avgHeartRate >= 20 && m.avgHeartRate <= 240
       ? { avgHeartRate: Math.round(m.avgHeartRate) }
       : {}),
+    ...(typeof m.latestHeartRate === 'number' && m.latestHeartRate >= 20 && m.latestHeartRate <= 240
+      ? { latestHeartRate: Math.round(m.latestHeartRate) }
+      : {}),
+    ...(typeof m.latestHeartRateTimestamp === 'number' && m.latestHeartRateTimestamp > 0
+      ? { latestHeartRateTimestamp: Math.round(m.latestHeartRateTimestamp) }
+      : {}),
     ...(typeof m.steps === 'number' && m.steps >= 0 && m.steps <= 300000
       ? { steps: Math.round(m.steps) }
       : {}),
@@ -249,6 +285,10 @@ function buildUserCreatePayload(
   if (p.lastMiFitnessSyncSource) {
     payload.lastMiFitnessSyncSource = p.lastMiFitnessSyncSource;
   }
+  payload.adviceNotificationsEnabled = Boolean(p.adviceNotificationsEnabled);
+  payload.adviceNotifyAfterWorkout = Boolean(p.adviceNotifyAfterWorkout);
+  payload.adviceDailyReminderEnabled = Boolean(p.adviceDailyReminderEnabled);
+  payload.adviceDailyReminderTime = p.adviceDailyReminderTime;
   if (user.displayName) {
     payload.displayName = user.displayName.slice(0, 128);
   }
@@ -286,6 +326,9 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [miFitnessError, setMiFitnessError] = useState<string | null>(null);
   const [lastImportSummary, setLastImportSummary] = useState<MiFitnessImportSummary | null>(null);
   const [customAccessories, setCustomAccessories] = useState<string[]>(() => loadCustomAccessories());
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState(),
+  );
   const [activeWorkout, setActiveWorkout] = useState<ActiveWorkoutState | null>(null);
   const [timerSecondsRemaining, setTimerSecondsRemaining] = useState(0);
   const [timerTotalSeconds, setTimerTotalSeconds] = useState(0);
@@ -299,6 +342,12 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
   historyWorkoutsRef.current = historyWorkouts;
 
   const healthConnectAvailability = useMemo(() => getHealthConnectAvailability(), []);
+  const [healthConnectPermissions, setHealthConnectPermissions] =
+    useState<HealthConnectPermissionStatus | null>(null);
+  const healthConnectPermissionsRef = useRef<HealthConnectPermissionStatus | null>(null);
+  healthConnectPermissionsRef.current = healthConnectPermissions;
+  const healthSyncInFlightRef = useRef(false);
+  const lastAutoHealthSyncAtRef = useRef(0);
   const latestHealthMetric = useMemo(() => healthMetrics[0] ?? null, [healthMetrics]);
 
   const language = useMemo(() => resolveLanguage(prefs.languageCode), [prefs.languageCode]);
@@ -524,6 +573,24 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
               data.lastMiFitnessSyncSource === 'health_connect' || data.lastMiFitnessSyncSource === 'mi_fitness_csv'
                 ? data.lastMiFitnessSyncSource
                 : currentPrefs.lastMiFitnessSyncSource,
+            adviceNotificationsEnabled:
+              typeof data.adviceNotificationsEnabled === 'boolean'
+                ? data.adviceNotificationsEnabled
+                : currentPrefs.adviceNotificationsEnabled,
+            adviceNotifyAfterWorkout:
+              typeof data.adviceNotifyAfterWorkout === 'boolean'
+                ? data.adviceNotifyAfterWorkout
+                : currentPrefs.adviceNotifyAfterWorkout,
+            adviceDailyReminderEnabled:
+              typeof data.adviceDailyReminderEnabled === 'boolean'
+                ? data.adviceDailyReminderEnabled
+                : currentPrefs.adviceDailyReminderEnabled,
+            adviceDailyReminderTime:
+              typeof data.adviceDailyReminderTime === 'string' &&
+              /^([01]\d|2[0-3]):[0-5]\d$/.test(data.adviceDailyReminderTime)
+                ? data.adviceDailyReminderTime
+                : currentPrefs.adviceDailyReminderTime,
+            lastAdviceNotificationDate: currentPrefs.lastAdviceNotificationDate,
             languageCode: typeof data.languageCode === 'string' ? data.languageCode : currentPrefs.languageCode,
           };
           syncedPrefs = cloudPrefs;
@@ -625,6 +692,10 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           bodyweightUpdatedAt?: number;
           lastMiFitnessSyncAt?: number;
           lastMiFitnessSyncSource?: HealthDataSource;
+          adviceNotificationsEnabled?: boolean;
+          adviceNotifyAfterWorkout?: boolean;
+          adviceDailyReminderEnabled?: boolean;
+          adviceDailyReminderTime?: string;
           updatedAt: string;
           languageCode?: string;
         } = {
@@ -633,6 +704,10 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
           targetDeadlift: next.targetDeadlift1RM,
           weightUnit: next.weightUnit,
           bodyweightKg: next.bodyweightKg,
+          adviceNotificationsEnabled: next.adviceNotificationsEnabled,
+          adviceNotifyAfterWorkout: next.adviceNotifyAfterWorkout,
+          adviceDailyReminderEnabled: next.adviceDailyReminderEnabled,
+          adviceDailyReminderTime: next.adviceDailyReminderTime,
           updatedAt: new Date().toISOString(),
         };
         if (typeof next.bodyweightUpdatedAt === 'number' && next.bodyweightUpdatedAt >= 0) {
@@ -868,6 +943,38 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       setLastImportSummary(summary);
       setMiFitnessError(null);
+
+      if (
+        currentPrefs.adviceNotificationsEnabled &&
+        currentPrefs.adviceNotifyAfterWorkout &&
+        (changed.length > 0 || changedWorkouts.length > 0)
+      ) {
+        const bwKg = syncedBodyweightKg ?? currentPrefs.bodyweightKg;
+        const freshLoggedSets: LoggedSet[] = nextWorkouts.flatMap((w) =>
+          w.sets
+            .filter((s) => s.isCompleted)
+            .map((s) => ({
+              exerciseName: s.exerciseName,
+              weightKg: RankingEngine.toKg(s.actualWeight, w.workoutLog.unit),
+              reps: s.actualReps,
+            })),
+        );
+        const freshRanks = RankingEngine.calculate(freshLoggedSets, bwKg);
+        const freshReport = buildTrainingAdviceReport(
+          nextWorkouts,
+          freshRanks,
+          currentPrefs.weightUnit,
+          resolveLanguage(currentPrefs.languageCode).code === 'ar',
+          Date.now(),
+          merged,
+        );
+        void dispatchAdviceNotification(
+          freshReport,
+          resolveLanguage(currentPrefs.languageCode).code === 'ar',
+          { requestIfNeeded: false },
+        );
+      }
+
       return summary;
     },
     [publishPublicProfile, updatePrefs],
@@ -891,23 +998,142 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [applySyncPayload],
   );
 
+  const refreshHealthConnectPermissions =
+    useCallback(async (): Promise<HealthConnectPermissionStatus | null> => {
+      if (healthConnectAvailability !== 'available') {
+        const fallback: HealthConnectPermissionStatus = {
+          availability: healthConnectAvailability,
+          grantedCount: 0,
+          totalCount: 7,
+          allGranted: false,
+          hasCorePermissions: false,
+          grantedTypes: [],
+        };
+        setHealthConnectPermissions(fallback);
+        return fallback;
+      }
+      try {
+        const status = await getHealthConnectPermissionStatus();
+        setHealthConnectPermissions(status);
+        return status;
+      } catch {
+        return null;
+      }
+    }, [healthConnectAvailability]);
+
   const syncHealthConnect = useCallback(
     async (daysBack = 30): Promise<MiFitnessImportSummary> => {
       setMiFitnessSyncing(true);
       setMiFitnessError(null);
+      healthSyncInFlightRef.current = true;
       try {
         const payload = await syncFromHealthConnect(daysBack);
-        return await applySyncPayload(payload);
+        lastAutoHealthSyncAtRef.current = Date.now();
+        const summary = await applySyncPayload(payload);
+        void refreshHealthConnectPermissions();
+        return summary;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to sync Health Connect.';
         setMiFitnessError(msg);
+        void refreshHealthConnectPermissions();
         throw err;
       } finally {
+        healthSyncInFlightRef.current = false;
         setMiFitnessSyncing(false);
       }
     },
-    [applySyncPayload],
+    [applySyncPayload, refreshHealthConnectPermissions],
   );
+
+  const performSilentHealthSync = useCallback(
+    async (daysBack: number) => {
+      if (healthConnectAvailability !== 'available' || healthSyncInFlightRef.current) {
+        return;
+      }
+      healthSyncInFlightRef.current = true;
+      try {
+        const payload = await syncFromHealthConnect(daysBack, { silent: true });
+        lastAutoHealthSyncAtRef.current = Date.now();
+        await applySyncPayload(payload);
+      } catch {
+        // Silent background/real-time sync should not surface transient errors
+      } finally {
+        healthSyncInFlightRef.current = false;
+      }
+    },
+    [applySyncPayload, healthConnectAvailability],
+  );
+
+  const requestHealthConnectPermissions =
+    useCallback(async (): Promise<HealthConnectPermissionStatus | null> => {
+      setMiFitnessError(null);
+      try {
+        const status = await requestNativeHealthConnectPermissions();
+        setHealthConnectPermissions(status);
+        if (status.grantedCount > 0) {
+          await syncHealthConnect(30);
+        }
+        return status;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to request Health Connect permissions.';
+        setMiFitnessError(msg);
+        return null;
+      }
+    }, [syncHealthConnect]);
+
+  const openHealthConnectSettings = useCallback(() => {
+    return openNativeHealthConnectSettings();
+  }, []);
+
+  // Real-time Health Connect lifecycle: check permissions on launch, auto-sync, resume & foreground polling
+  useEffect(() => {
+    if (healthConnectAvailability !== 'available') {
+      return;
+    }
+
+    let cancelled = false;
+
+    const initAndSync = async () => {
+      const status = await refreshHealthConnectPermissions();
+      if (!cancelled && status?.hasCorePermissions) {
+        await performSilentHealthSync(30);
+      }
+    };
+
+    void initAndSync();
+
+    const handleResumeOrVisible = async () => {
+      const status = await refreshHealthConnectPermissions();
+      if (cancelled || !status?.hasCorePermissions) return;
+      if (Date.now() - lastAutoHealthSyncAtRef.current < 15_000) return;
+      await performSilentHealthSync(7);
+    };
+
+    const unsubscribeResume = subscribeHealthConnectResume(() => {
+      void handleResumeOrVisible();
+    });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void handleResumeOrVisible();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && healthConnectPermissionsRef.current?.hasCorePermissions) {
+        void performSilentHealthSync(2);
+      }
+    }, 120_000);
+
+    return () => {
+      cancelled = true;
+      unsubscribeResume();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(pollId);
+    };
+  }, [healthConnectAvailability, performSilentHealthSync, refreshHealthConnectPermissions]);
 
   const stopTimer = useCallback(() => {
     if (timerIntervalRef.current !== null) {
@@ -1410,10 +1636,34 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
         publishActivity(user, `completed workout session "${activeWorkout.sessionTemplate.title}"`);
       }
 
+      if (prefs.adviceNotificationsEnabled && prefs.adviceNotifyAfterWorkout) {
+        const freshLoggedSets: LoggedSet[] = nextWorkouts.flatMap((w) =>
+          w.sets
+            .filter((s) => s.isCompleted)
+            .map((s) => ({
+              exerciseName: s.exerciseName,
+              weightKg: RankingEngine.toKg(s.actualWeight, w.workoutLog.unit),
+              reps: s.actualReps,
+            })),
+        );
+        const freshRanks = RankingEngine.calculate(freshLoggedSets, prefs.bodyweightKg);
+        const freshReport = buildTrainingAdviceReport(
+          nextWorkouts,
+          freshRanks,
+          prefs.weightUnit,
+          language.code === 'ar',
+          Date.now(),
+          healthMetricsRef.current,
+        );
+        void dispatchAdviceNotification(freshReport, language.code === 'ar', {
+          requestIfNeeded: false,
+        });
+      }
+
       setActiveWorkout(null);
       onSaved();
     },
-    [activeWorkout, historyWorkouts, prefs, publishActivity, publishPublicProfile, stopTimer],
+    [activeWorkout, historyWorkouts, language.code, prefs, publishActivity, publishPublicProfile, stopTimer],
   );
 
   const cancelWorkout = useCallback(() => {
@@ -1462,6 +1712,197 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const overallRank = useMemo(() => RankingEngine.overall(muscleRanks), [muscleRanks]);
 
+  const adviceNotificationSettings: AdviceNotificationSettings = useMemo(
+    () => ({
+      enabled: prefs.adviceNotificationsEnabled,
+      notifyAfterWorkout: prefs.adviceNotifyAfterWorkout,
+      dailyReminderEnabled: prefs.adviceDailyReminderEnabled,
+      dailyReminderTime: prefs.adviceDailyReminderTime,
+    }),
+    [
+      prefs.adviceDailyReminderEnabled,
+      prefs.adviceDailyReminderTime,
+      prefs.adviceNotificationsEnabled,
+      prefs.adviceNotifyAfterWorkout,
+    ],
+  );
+
+  const buildCurrentAdviceReport = useCallback(
+    () =>
+      buildTrainingAdviceReport(
+        historyWorkouts,
+        muscleRanks,
+        prefs.weightUnit,
+        language.code === 'ar',
+        Date.now(),
+        healthMetrics,
+      ),
+    [healthMetrics, historyWorkouts, language.code, muscleRanks, prefs.weightUnit],
+  );
+
+  // Keep Android scheduled alarm synced with the latest advice content & schedule
+  useEffect(() => {
+    syncScheduledAdviceNotification(
+      buildCurrentAdviceReport(),
+      adviceNotificationSettings,
+      language.code === 'ar',
+    );
+  }, [adviceNotificationSettings, buildCurrentAdviceReport, language.code]);
+
+  const homeWidgetSnapshot = useMemo<HomeWidgetSnapshot>(() => {
+    const isAr = language.code === 'ar';
+    const unitLabel = isAr ? (prefs.weightUnit === 'lbs' ? 'رطل' : 'كجم') : prefs.weightUnit;
+    const fmtLift = (val: number | null) =>
+      val !== null ? `${formatPlainWeight(val)} ${unitLabel}` : '—';
+
+    const report = buildCurrentAdviceReport();
+    const todayKey = getLocalDateKey(new Date());
+
+    const sleepEntry = healthMetrics.find(
+      (m) => typeof m.sleepMinutes === 'number' && m.sleepMinutes > 0,
+    );
+    let sleepText = '—';
+    if (sleepEntry?.sleepMinutes) {
+      const hrs = Math.floor(sleepEntry.sleepMinutes / 60);
+      const mins = Math.round(sleepEntry.sleepMinutes % 60);
+      if (isAr) {
+        sleepText = hrs > 0 && mins > 0 ? `${hrs}س ${mins}د` : hrs > 0 ? `${hrs}س` : `${mins}د`;
+      } else {
+        sleepText = hrs > 0 && mins > 0 ? `${hrs}h ${mins}m` : hrs > 0 ? `${hrs}h` : `${mins}m`;
+      }
+    }
+
+    const todayMetric = healthMetrics.find((m) => m.date === todayKey);
+    const liveHr = todayMetric?.latestHeartRate;
+    const rhr = healthMetrics.find(
+      (m) => typeof m.restingHeartRate === 'number' && m.restingHeartRate > 0,
+    )?.restingHeartRate;
+    const avgHr = healthMetrics.find(
+      (m) => typeof m.avgHeartRate === 'number' && m.avgHeartRate > 0,
+    )?.avgHeartRate;
+    const hrVal = liveHr ?? rhr ?? avgHr;
+    const hrText = hrVal ? `${Math.round(hrVal)} ${isAr ? 'نبضة/د' : 'bpm'}` : '—';
+
+    const stepsVal = healthMetrics.find(
+      (m) => typeof m.steps === 'number' && m.steps > 0,
+    )?.steps;
+    const stepsText = stepsVal ? Math.round(stepsVal).toLocaleString() : '—';
+
+    return {
+      bestBench: fmtLift(bestBenchLifted),
+      bestSquat: fmtLift(bestSquatLifted),
+      bestDeadlift: fmtLift(bestDeadliftLifted),
+      readinessPercent: report.hasData ? report.overallReadinessPercent : -1,
+      totalWorkouts: totalWorkoutsCompleted,
+      sleepText,
+      hrText,
+      stepsText,
+      isArabic: isAr,
+    };
+  }, [
+    bestBenchLifted,
+    bestDeadliftLifted,
+    bestSquatLifted,
+    buildCurrentAdviceReport,
+    healthMetrics,
+    language.code,
+    prefs.weightUnit,
+    totalWorkoutsCompleted,
+  ]);
+
+  useEffect(() => {
+    pushWidgetSnapshot(homeWidgetSnapshot);
+  }, [homeWidgetSnapshot]);
+
+  // Web daily reminder timer when app is open in browser
+  useEffect(() => {
+    if (
+      isNativeAndroidNotifications() ||
+      !prefs.adviceNotificationsEnabled ||
+      !prefs.adviceDailyReminderEnabled
+    ) {
+      return;
+    }
+
+    const checkDailyReminder = () => {
+      if (getNotificationPermissionState() !== 'granted') return;
+      const now = new Date();
+      const todayKey = getLocalDateKey(now);
+      if (prefsRef.current.lastAdviceNotificationDate === todayKey) return;
+
+      const [hhStr, mmStr] = prefs.adviceDailyReminderTime.split(':');
+      const targetMin = (Number(hhStr) || 9) * 60 + (Number(mmStr) || 0);
+      const currentMin = now.getHours() * 60 + now.getMinutes();
+      if (currentMin < targetMin) return;
+
+      void dispatchAdviceNotification(buildCurrentAdviceReport(), language.code === 'ar', {
+        requestIfNeeded: false,
+      }).then((res) => {
+        if (res.sent) {
+          setPrefs((prev) => {
+            const next = { ...prev, lastAdviceNotificationDate: todayKey };
+            savePreferences(next);
+            return next;
+          });
+        }
+      });
+    };
+
+    checkDailyReminder();
+    const id = window.setInterval(checkDailyReminder, 60_000);
+    return () => window.clearInterval(id);
+  }, [
+    buildCurrentAdviceReport,
+    language.code,
+    prefs.adviceDailyReminderEnabled,
+    prefs.adviceDailyReminderTime,
+    prefs.adviceNotificationsEnabled,
+  ]);
+
+  const updateAdviceNotificationSettings = useCallback(
+    async (patch: Partial<AdviceNotificationSettings>): Promise<NotificationPermissionState> => {
+      let currentPerm = getNotificationPermissionState();
+      if (patch.enabled === true && currentPerm !== 'granted') {
+        currentPerm = await requestAdviceNotificationPermission();
+      }
+      setNotificationPermission(currentPerm);
+
+      const effectiveEnabled =
+        patch.enabled !== undefined
+          ? patch.enabled && currentPerm === 'granted'
+          : prefsRef.current.adviceNotificationsEnabled;
+
+      updatePrefs((p) => ({
+        ...p,
+        adviceNotificationsEnabled: effectiveEnabled,
+        adviceNotifyAfterWorkout:
+          patch.notifyAfterWorkout !== undefined
+            ? patch.notifyAfterWorkout
+            : p.adviceNotifyAfterWorkout,
+        adviceDailyReminderEnabled:
+          patch.dailyReminderEnabled !== undefined
+            ? patch.dailyReminderEnabled
+            : p.adviceDailyReminderEnabled,
+        adviceDailyReminderTime:
+          patch.dailyReminderTime !== undefined &&
+          /^([01]\d|2[0-3]):[0-5]\d$/.test(patch.dailyReminderTime)
+            ? patch.dailyReminderTime
+            : p.adviceDailyReminderTime,
+      }));
+
+      return currentPerm;
+    },
+    [updatePrefs],
+  );
+
+  const sendAdviceNotificationNow = useCallback(async (): Promise<SendAdviceNotificationResult> => {
+    const res = await dispatchAdviceNotification(buildCurrentAdviceReport(), language.code === 'ar', {
+      requestIfNeeded: true,
+    });
+    setNotificationPermission(res.permission);
+    return res;
+  }, [buildCurrentAdviceReport, language.code]);
+
   const value: WorkoutContextValue = {
     target1RM: prefs.target1RM,
     targetSquat1RM: prefs.targetSquat1RM,
@@ -1474,6 +1915,7 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     healthMetrics,
     latestHealthMetric,
     healthConnectAvailability,
+    healthConnectPermissions,
     miFitnessSyncing,
     miFitnessError,
     lastImportSummary,
@@ -1503,7 +1945,15 @@ export const WorkoutProvider: React.FC<{ children: React.ReactNode }> = ({ child
     updateBodyweightKg,
     importMiFitnessFiles,
     syncHealthConnect,
+    refreshHealthConnectPermissions,
+    requestHealthConnectPermissions,
+    openHealthConnectSettings,
     clearMiFitnessError,
+    homeWidgetSnapshot,
+    notificationPermission,
+    adviceNotificationSettings,
+    updateAdviceNotificationSettings,
+    sendAdviceNotificationNow,
     startSplitDay,
     startQuickWorkout,
     startLiftGoalWorkout,

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LanguageModal } from './components/LanguageModal';
 import { NavigationShell } from './components/NavigationShell';
 import { AppUpdateNotifier } from './components/AppUpdateNotifier';
 import { useWorkout, WorkoutProvider } from './context/WorkoutContext';
 import { I18nProvider } from './i18n/I18nContext';
+import { subscribeWidgetAction } from './services/homeWidget';
 import { ExercisesScreen } from './screens/ExercisesScreen';
 import { AccountScreen } from './screens/AccountScreen';
 import { CommunityScreen } from './screens/CommunityScreen';
@@ -40,6 +41,22 @@ const BenchPRAppContent: React.FC = () => {
     setRoute('session');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    return subscribeWidgetAction((action) => {
+      if (action === 'quick_start') {
+        startQuickWorkout(null);
+        setRoute((prev) => {
+          if (prev !== 'session') setPreviousRoute(prev);
+          return 'session';
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        setRoute('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+  }, [startQuickWorkout]);
 
   return (
     <I18nProvider language={language}>

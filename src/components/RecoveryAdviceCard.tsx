@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronUp, HeartPulse, Play } from 'lucide-react';
+import { ArrowUpRight, Bell, BellRing, ChevronDown, ChevronUp, HeartPulse, Play } from 'lucide-react';
 import { TargetLiftKind } from './Edit1RMModal';
 import { useWorkout } from '../context/WorkoutContext';
 import {
@@ -54,18 +54,60 @@ export const RecoveryAdviceCard: React.FC<RecoveryAdviceCardProps> = ({
   onStartLiftGoal,
   onOpenSplits,
 }) => {
-  const { historyWorkouts, muscleRanks, weightUnit, language, healthMetrics } = useWorkout();
+  const {
+    historyWorkouts,
+    muscleRanks,
+    weightUnit,
+    language,
+    healthMetrics,
+    adviceNotificationSettings,
+    updateAdviceNotificationSettings,
+    sendAdviceNotificationNow,
+  } = useWorkout();
   const { t, isRtl } = useI18n();
   const isArabic = language.code === 'ar';
 
   const [nowMs] = useState(() => Date.now());
   const [filter, setFilter] = useState<AdviceFilter>('all');
   const [showAllMuscles, setShowAllMuscles] = useState(false);
+  const [notifyStatus, setNotifyStatus] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [sendingNotify, setSendingNotify] = useState(false);
 
   const report = useMemo(
     () => buildTrainingAdviceReport(historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs, healthMetrics),
     [historyWorkouts, muscleRanks, weightUnit, isArabic, nowMs, healthMetrics],
   );
+
+  const handleNotifyClick = async () => {
+    setSendingNotify(true);
+    setNotifyStatus(null);
+    try {
+      if (!adviceNotificationSettings.enabled) {
+        await updateAdviceNotificationSettings({ enabled: true });
+      }
+      const res = await sendAdviceNotificationNow();
+      if (res.sent) {
+        setNotifyStatus({ tone: 'success', text: t('Advice notification sent!') });
+      } else if (res.reason === 'unsupported') {
+        setNotifyStatus({
+          tone: 'error',
+          text: t('Notifications are not supported on this device or browser.'),
+        });
+      } else {
+        setNotifyStatus({
+          tone: 'error',
+          text: t(
+            'Notification permission was denied. Allow notifications in system or browser settings.',
+          ),
+        });
+      }
+    } finally {
+      setSendingNotify(false);
+    }
+  };
 
   const orderedMuscles = useMemo(() => {
     const worked = report.muscleRecovery
@@ -119,38 +161,69 @@ export const RecoveryAdviceCard: React.FC<RecoveryAdviceCardProps> = ({
           </p>
         </div>
 
-        {report.hasData && (
-          <div
-            className="inline-flex items-center p-1 rounded-xl bg-[#0D1119] border border-white/10 self-start sm:self-auto shrink-0"
-            role="group"
-            aria-label={t('Filter advice')}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          {report.hasData && (
+            <div
+              className="inline-flex items-center p-1 rounded-xl bg-[#0D1119] border border-white/10 shrink-0"
+              role="group"
+              aria-label={t('Filter advice')}
+            >
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'recovery', label: 'Recovery' },
+                  { id: 'performance', label: 'Performance' },
+                ] as const
+              ).map((tab) => {
+                const active = filter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#1D2534] text-[#F0F6FC]'
+                        : 'text-[#8B949E] hover:text-[#F0F6FC]'
+                    }`}
+                  >
+                    {t(tab.label)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={sendingNotify}
+            onClick={handleNotifyClick}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+              adviceNotificationSettings.enabled
+                ? 'bg-[#00E676]/12 border-[#00E676]/35 text-[#00E676] hover:bg-[#00E676]/20'
+                : 'bg-[#19202D] border-white/15 text-[#C9D1D9] hover:border-[#00E676]/50 hover:text-[#00E676]'
+            }`}
+            title={t('Send Advice Now')}
           >
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'recovery', label: 'Recovery' },
-                { id: 'performance', label: 'Performance' },
-              ] as const
-            ).map((tab) => {
-              const active = filter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1D2534] text-[#F0F6FC]'
-                      : 'text-[#8B949E] hover:text-[#F0F6FC]'
-                  }`}
-                >
-                  {t(tab.label)}
-                </button>
-              );
-            })}
-          </div>
-        )}
+            {adviceNotificationSettings.enabled ? (
+              <BellRing className="w-3.5 h-3.5" />
+            ) : (
+              <Bell className="w-3.5 h-3.5" />
+            )}
+            <span>{t('Notify')}</span>
+          </button>
+        </div>
       </div>
+
+      {notifyStatus && (
+        <p
+          className={`relative mt-2.5 text-xs font-medium ${
+            notifyStatus.tone === 'success' ? 'text-[#00E676]' : 'text-[#FF6B8B]'
+          }`}
+        >
+          {notifyStatus.text}
+        </p>
+      )}
 
       {!report.hasData ? (
         <div className="relative mt-4 rounded-xl bg-[#0D1119]/75 border border-dashed border-white/10 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

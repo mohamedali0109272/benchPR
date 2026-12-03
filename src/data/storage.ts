@@ -26,6 +26,11 @@ export interface StoredPreferences {
   bodyweightUpdatedAt: number | null;
   lastMiFitnessSyncAt: number | null;
   lastMiFitnessSyncSource: HealthDataSource | null;
+  adviceNotificationsEnabled: boolean;
+  adviceNotifyAfterWorkout: boolean;
+  adviceDailyReminderEnabled: boolean;
+  adviceDailyReminderTime: string;
+  lastAdviceNotificationDate: string | null;
   languageCode: string | null;
 }
 
@@ -38,8 +43,17 @@ const DEFAULT_PREFS: StoredPreferences = {
   bodyweightUpdatedAt: null,
   lastMiFitnessSyncAt: null,
   lastMiFitnessSyncSource: null,
+  adviceNotificationsEnabled: false,
+  adviceNotifyAfterWorkout: true,
+  adviceDailyReminderEnabled: true,
+  adviceDailyReminderTime: '09:00',
+  lastAdviceNotificationDate: null,
   languageCode: null,
 };
+
+function isValidTimeHHMM(val: unknown): val is string {
+  return typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val);
+}
 
 export function loadPreferences(): StoredPreferences {
   try {
@@ -71,6 +85,16 @@ export function loadPreferences(): StoredPreferences {
         parsed.lastMiFitnessSyncSource === 'health_connect' || parsed.lastMiFitnessSyncSource === 'mi_fitness_csv'
           ? parsed.lastMiFitnessSyncSource
           : null,
+      adviceNotificationsEnabled: Boolean(parsed.adviceNotificationsEnabled),
+      adviceNotifyAfterWorkout:
+        typeof parsed.adviceNotifyAfterWorkout === 'boolean' ? parsed.adviceNotifyAfterWorkout : true,
+      adviceDailyReminderEnabled:
+        typeof parsed.adviceDailyReminderEnabled === 'boolean' ? parsed.adviceDailyReminderEnabled : true,
+      adviceDailyReminderTime: isValidTimeHHMM(parsed.adviceDailyReminderTime)
+        ? parsed.adviceDailyReminderTime
+        : '09:00',
+      lastAdviceNotificationDate:
+        typeof parsed.lastAdviceNotificationDate === 'string' ? parsed.lastAdviceNotificationDate : null,
       languageCode: typeof parsed.languageCode === 'string' ? parsed.languageCode : null,
     };
   } catch {
@@ -140,6 +164,12 @@ export function mergeHealthMetrics(
       (typeof prev.weightTimestamp !== 'number' ||
         (typeof inc.weightTimestamp === 'number' && inc.weightTimestamp >= prev.weightTimestamp));
 
+    const useIncLatestHr =
+      typeof inc.latestHeartRate === 'number' &&
+      (typeof prev.latestHeartRateTimestamp !== 'number' ||
+        (typeof inc.latestHeartRateTimestamp === 'number' &&
+          inc.latestHeartRateTimestamp >= prev.latestHeartRateTimestamp));
+
     const mergedItem: DailyHealthMetric = {
       date: inc.date,
       sleepMinutes: inc.sleepMinutes ?? prev.sleepMinutes,
@@ -149,6 +179,10 @@ export function mergeHealthMetrics(
       sleepScore: inc.sleepScore ?? prev.sleepScore,
       restingHeartRate: inc.restingHeartRate ?? prev.restingHeartRate,
       avgHeartRate: inc.avgHeartRate ?? prev.avgHeartRate,
+      latestHeartRate: useIncLatestHr ? inc.latestHeartRate : prev.latestHeartRate,
+      latestHeartRateTimestamp: useIncLatestHr
+        ? (inc.latestHeartRateTimestamp ?? prev.latestHeartRateTimestamp)
+        : prev.latestHeartRateTimestamp,
       steps:
         typeof inc.steps === 'number' && typeof prev.steps === 'number'
           ? Math.max(inc.steps, prev.steps)

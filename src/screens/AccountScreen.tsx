@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Globe, LogOut, UserRound, Languages, Sliders } from 'lucide-react';
 import { GoogleGlyph } from '../components/GoogleGlyph';
+import { AdviceNotificationSettingsCard } from '../components/AdviceNotificationSettingsCard';
 import { AppUpdateCard } from '../components/AppUpdateCard';
+import { HomeWidgetCard } from '../components/HomeWidgetCard';
 import { MiFitnessSummaryCard } from '../components/MiFitnessSummaryCard';
 import { auth, isAndroidApp, logoutUser, onAuthStateChanged, openAndroidBrowserAuth, signInWithGoogle, User } from '../services/firebase';
 import { useI18n } from '../i18n/I18nContext';
@@ -364,6 +366,12 @@ export const AccountScreen: React.FC = () => {
 
       {/* Mi Fitness & Health Sync */}
       <MiFitnessSummaryCard variant="settings" />
+
+      {/* Advice Notifications */}
+      <AdviceNotificationSettingsCard />
+
+      {/* Home Screen Widget */}
+      <HomeWidgetCard />
 
       {/* App Updates Card */}
       <div className="space-y-2 animate-enter" style={{ animationDelay: '120ms' }}>

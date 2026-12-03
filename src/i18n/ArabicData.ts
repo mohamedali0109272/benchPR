@@ -537,4 +537,58 @@ export const uiStrings: Record<string, string> = {
   'Freestyle Training': 'تمرين حر',
   'Strength Training': 'تدريب القوة',
   'Cardio Session': 'جلسة كارديو',
+  Notify: 'إشعار',
+  'Send Advice Now': 'إرسال النصيحة الآن',
+  'Advice notification sent!': 'تم إرسال إشعار النصيحة!',
+  'Advice notifications enabled.': 'تم تفعيل إشعارات النصائح.',
+  'Notifications are not supported on this device or browser.':
+    'الإشعارات غير مدعومة على هذا الجهاز أو المتصفح.',
+  'Notification permission was denied. Allow notifications in system or browser settings.':
+    'تم رفض إذن الإشعارات. اسمح بالإشعارات من إعدادات النظام أو المتصفح.',
+  'ADVICE NOTIFICATIONS': 'إشعارات النصائح',
+  'Get recovery readiness, fatigue alerts, and next-lift advice as notifications':
+    'احصل على جاهزية الاستشفاء وتنبيهات الإجهاد ونصائح التمرين القادم عبر الإشعارات',
+  Permission: 'الإذن',
+  Allowed: 'مسموح',
+  Blocked: 'محظور',
+  Unavailable: 'غير متاح',
+  'Not asked yet': 'لم يُطلب بعد',
+  Sent: 'تم الإرسال',
+  'Enable Advice Alerts': 'تفعيل تنبيهات النصائح',
+  'Deliver native Android recovery and training notifications':
+    'إرسال إشعارات أندرويد أصلية للاستشفاء والتدريب',
+  'Deliver browser notifications while PR TRACKER is open':
+    'إرسال إشعارات المتصفح أثناء فتح PR TRACKER',
+  'After Workout & Mi Fitness Sync': 'بعد التمرين ومزامنة Mi Fitness',
+  'Send updated recovery and performance advice right after saving a session or syncing health data':
+    'أرسل نصائح الاستشفاء والأداء المحدّثة فور حفظ الجلسة أو مزامنة البيانات الصحية',
+  'Daily Readiness Check-In': 'فحص الجاهزية اليومي',
+  'Receive your top daily advice notification at a scheduled time':
+    'استقبل أهم نصيحة يومية في وقت محدد',
+  'Reminder Time': 'وقت التذكير',
+  'Instant Advice Alert': 'تنبيه نصيحة فوري',
+  'Send your current top recovery or training advice as a notification now':
+    'أرسل أهم نصيحة استشفاء أو تدريب حالية كإشعار الآن',
+  'Grant Permissions': 'منح الأذونات',
+  'Grant All Permissions': 'منح كل الأذونات',
+  'Health Connect Settings': 'إعدادات Health Connect',
+  'Live HR': 'النبض المباشر',
+  Resting: 'الراحة',
+  'permissions granted': 'أذونات ممنوحة',
+  'Real-time sleep, heart rate & steps active': 'تتبع النوم ونبض القلب والخطوات المباشر مفعّل',
+  'Grant Health Connect permissions to read sleep, heart rate, and step count automatically.':
+    'امنح أذونات Health Connect لقراءة النوم ونبض القلب والخطوات تلقائيًا.',
+  'HOME SCREEN WIDGET': 'ودجت الشاشة الرئيسية',
+  'Pin PR TRACKER to your phone home screen for instant lifts, readiness & biometrics':
+    'ثبّت ودجت PR TRACKER على شاشة هاتفك الرئيسية لعرض الأرقام القياسية والجاهزية والقياسات فورًا',
+  'Add to Home Screen': 'إضافة للشاشة الرئيسية',
+  'Tap + Start to log a session': 'اضغط + ابدأ لتسجيل جلسة',
+  Start: 'ابدأ',
+  HR: 'النبض',
+  'Confirm on your launcher prompt to place the PR TRACKER widget on your home screen.':
+    'أكّد الطلب على شاشتك لإضافة ودجت PR TRACKER إلى الشاشة الرئيسية.',
+  'To add manually: long-press an empty space on your phone home screen → Widgets → PR TRACKER.':
+    'للإضافة يدويًا: اضغط مطولًا على مساحة فارغة في الشاشة الرئيسية ← الأدوات (Widgets) ← PR TRACKER.',
+  'Open the PR TRACKER Android app to pin this live home screen widget, or long-press your home screen → Widgets → PR TRACKER.':
+    'افتح تطبيق PR TRACKER على أندرويد لتثبيت هذا الودجت المباشر، أو اضغط مطولًا على الشاشة الرئيسية ← الأدوات ← PR TRACKER.',
 };

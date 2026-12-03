@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PR TRACKER</string>
+    <string name="widget_name">PR TRACKER Summary</string>
+    <string name="widget_description">Track Bench, Squat, and Deadlift PRs, readiness score, sleep, heart rate, and steps right from your home screen.</string>
+    <string name="widget_refresh">Refresh widget</string>
+</resources>
